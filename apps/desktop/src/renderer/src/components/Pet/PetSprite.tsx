@@ -43,7 +43,7 @@ export function PetSprite({
   useEffect(() => {
     const canvas = ref.current;
     if (!canvas) return;
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { willReadFrequently: true }); // 桌宠逐 mousemove 读像素做命中判定
     if (!ctx) return;
     const img = getImage(config.spritesheet);
     const { frameW, frameH } = config;

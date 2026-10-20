@@ -31,3 +31,10 @@ export const TTS_MAX_CHARS = 600;
 
 /** 当前数据库 schema 版本(migrations 用)。v2:协作列;v3:tasks 增 external_ref(历史会话导入);v4:app_state(画布布局等 UI 状态)。 */
 export const SCHEMA_VERSION = 4;
+
+/**
+ * 桌宠悬浮窗在「身体」(精灵 + 名字 + HUD)上下各预留的透明面板区高度(px)。
+ * hover 时「今日用量」面板按屏幕剩余空间朝下或朝上展开到这段里;平时透明且鼠标穿透。
+ * 需容下最满的面板(Today + Cost/Quota + 双窗口 Reset + 底注 ≈ 165px)。
+ */
+export const PET_PANEL_SPACE = 170;

@@ -4,6 +4,13 @@
 
 ## [unreleased]
 
+### 0.85 — 桌宠去掉隐形热区 + 可贴屏幕底边(2026-10-20)
+- **问题**:悬浮窗固定 212×326 且整窗透明却全接鼠标——精灵帧四周大片透明留白(clawd 闲置帧不透明部分只占 ~1/4)+ 下方为 hover「Today」面板预留的 170px 空白,都会挡住下面窗口的点击;拖动后的夹屏又按整窗算,宠物最低只能停在离屏幕底 ~190px 处。
+- **鼠标穿透**:窗口默认 `setIgnoreMouseEvents(true, { forward: true })`;渲染层按 forward 来的 mousemove 做命中判定(新增 `hit-test.ts`):精灵按**像素 alpha**(±3px 余量)、名字/HUD 按矩形、面板展开时按宠物+面板外接矩形(含中间的缝,鼠标移向面板不收),命中才经 `pet:set-interactive` 接鼠标。面板显隐从整窗 CSS `:hover` 改为由命中状态驱动。
+- **贴底 + 面板自动翻转**:窗口改为「上方面板区 + 身体 + 下方面板区」(仍固定尺寸、不 resize),新增纯函数 `placement.ts`:横向整窗不出界,纵向**只要求身体(精灵+名字+HUD)在工作区内**,透明面板区可悬出屏外(`enableLargerThanScreen`,实测否则 macOS 会把窗口顶边夹在菜单栏下)。主进程把身体上下剩余空间经 `pet:room` 推给渲染层,下方放不下时面板朝上展开。默认位置改为身体底边离工作区底 24px。Dock/显示器变化(`display-metrics-changed`)时重新夹屏。
+- **自绘拖动**:去掉 `-webkit-app-region: drag`(原生拖动会把窗口顶边卡在菜单栏下,拖动区也和穿透冲突);按住宠物 → `pet:drag` start,主进程 ~120Hz 读光标挪窗、边走边夹屏,松开 end。`acceptFirstMouse` 让别的 app 在前台时第一下就能拖;失焦/渲染进程挂掉兜底结束拖动。
+- 验证:typecheck + 103 单测(新增 10:`pet-placement` 夹屏/剩余空间)+ build 全绿;打包产物(file://)实测 canvas 像素可读、身体上报与面板方向正确,CDP 模拟鼠标走查命中/展开/收起符合预期。真实鼠标的穿透与拖动手感待实机确认。
+
 ### 0.84 — Codex quota 窗口纠正 + Reset 日期时间展示(2026-07-31)
 - **按真实窗口解析**:`rate_limits.primary/secondary` 不再硬编码成 5h/周语义,改按 `window_minutes` 排序并生成标签；额度事件即使没有 token 增量也会被摄取。
 - **通用额度优先**:读取 `limit_id`,优先保留通用 `codex` quota,避免被时间更晚的模型专属额度覆盖；滚动更新只返回单个窗口时合并仍未过期的另一个窗口,并为旧账本补一次迁移重选。

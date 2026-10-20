@@ -5,7 +5,7 @@ import { PetSessionWatcher } from '../pet/session-watch';
 import { PetUsageService } from '../pet/usage-ledger';
 import { PET_SOURCES } from '../pet/sources';
 import { readCharacterSprite } from '../pet/characters';
-import { createTuneWindow } from '../window';
+import { createTuneWindow, petOverlayControl } from '../window';
 import type { AppStateRepository } from '../db/repositories/app-state-repository';
 import type { PetSourceId, CharacterMapping } from '@shared/pet-usage';
 
@@ -102,6 +102,22 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
   });
   handle('pet:open-tune', (payload) => {
     createTuneWindow(payload.source, payload.id);
+    return { ok: true as const };
+  });
+
+  // 桌宠窗鼠标穿透 / 自绘拖动 / 身体范围:都只作用于发请求的那只窗(按 webContents.id 找)。
+  handle('pet:set-interactive', (payload, event) => {
+    petOverlayControl(event.sender.id)?.setInteractive(payload.interactive);
+    return { ok: true as const };
+  });
+  handle('pet:drag', (payload, event) => {
+    const ctl = petOverlayControl(event.sender.id);
+    if (payload.phase === 'start') ctl?.dragStart();
+    else ctl?.dragEnd();
+    return { ok: true as const };
+  });
+  handle('pet:body', (payload, event) => {
+    petOverlayControl(event.sender.id)?.setBody(payload.top, payload.bottom);
     return { ok: true as const };
   });
 }

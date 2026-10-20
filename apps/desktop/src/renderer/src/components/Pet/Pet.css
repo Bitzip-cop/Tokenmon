@@ -223,28 +223,29 @@
   box-shadow: 7px -3px 0 var(--mood-accent);
 }
 
-/* ---- 桌面悬浮宠物 ---- */
+/* ---- 桌面悬浮宠物 ----
+ * 窗口 = 上方面板区 + 身体(精灵/名字/HUD)+ 下方面板区(各 PET_PANEL_SPACE)。整窗默认鼠标穿透,
+ * 只有看得见的部分接鼠标(命中判定在 PetOverlay/hit-test.ts);拖动是自绘的,不用 -webkit-app-region。 */
 .petoverlay {
   position: fixed;
   inset: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: flex-start; /* pet 顶部锚定:hover 时信息往下展开,pet 不动 */
-  padding-top: 6px;
   background: transparent;
-  -webkit-app-region: drag; /* 整窗可拖 */
   user-select: none;
   font: 11px ui-monospace, Menlo, monospace;
   color: #e6e6e6;
   overflow: hidden;
 }
-.petoverlay__pet {
-  -webkit-app-region: drag;
+/* 身体:top 由内联样式定为上方面板区高度;hover 面板相对它朝下或朝上展开,身体位置不动。 */
+.petoverlay__body {
+  position: absolute;
+  left: 0;
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
 }
 /* agent 名(Claude / Codex):形象下方、消耗数据上方,单独一行的小标签。 */
 .petoverlay__name {
-  -webkit-app-region: no-drag;
   font: 700 10px ui-monospace, Menlo, monospace;
   color: #fff;
   background: rgba(20, 21, 26, 0.72);
@@ -261,7 +262,6 @@
   opacity: 0.65;
 }
 .petoverlay__hud {
-  -webkit-app-region: no-drag; /* HUD 不拖,留作将来可点 */
   display: flex;
   align-items: center;
   gap: 6px;
@@ -288,11 +288,13 @@
   background: linear-gradient(90deg, #ffb454, #7fd4a0);
   transition: width 0.4s ease;
 }
-/* hover 展开的「今日用量」面板(在 HUD 下方)。 */
+/* hover 展开的「今日用量」面板:默认在 HUD 下方;身体下方屏幕空间不够(贴底)时翻到精灵上方。
+ * 平时 visibility:hidden(仍占布局,好量高度决定方向);窗口不 resize → 不会丢透明露白底。 */
 .petoverlay__more {
-  display: none; /* 默认隐藏;hover 整窗时才显(纯 CSS,窗口不 resize → 不会丢透明露白底) */
-  -webkit-app-region: no-drag;
-  margin-top: 4px;
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  visibility: hidden;
   width: calc(100% - 16px);
   max-width: 200px;
   background: rgba(20, 21, 26, 0.82);
@@ -334,6 +336,12 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.petoverlay:hover .petoverlay__more {
-  display: block;
+.petoverlay__more--down {
+  top: calc(100% + 4px);
+}
+.petoverlay__more--up {
+  bottom: calc(100% + 4px);
+}
+.petoverlay__more.is-open {
+  visibility: visible;
 }

@@ -11,7 +11,10 @@ export const IpcRequestChannels = {
   PetCharacterSprite: 'pet:character-sprite',
   PetOpenTune: 'pet:open-tune',
   PetGetMapping: 'pet:get-mapping',
-  PetSaveMapping: 'pet:save-mapping'
+  PetSaveMapping: 'pet:save-mapping',
+  PetSetInteractive: 'pet:set-interactive',
+  PetDrag: 'pet:drag',
+  PetBody: 'pet:body'
 } as const;
 
 /** main -> renderer 的事件型通道(send/on)。 */
@@ -20,7 +23,8 @@ export const IpcEventChannels = {
   PetUsage: 'pet:usage',
   PetSetCharacter: 'pet:set-character',
   PetTuneRequest: 'pet:tune-request',
-  PetMappingChanged: 'pet:mapping-changed'
+  PetMappingChanged: 'pet:mapping-changed',
+  PetRoom: 'pet:room'
 } as const;
 
 export type IpcRequestChannelName = (typeof IpcRequestChannels)[keyof typeof IpcRequestChannels];

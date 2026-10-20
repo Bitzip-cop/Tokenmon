@@ -44,6 +44,21 @@ export interface IpcRequestMap {
     request: { id: string; mapping: CharacterMapping };
     response: { ok: true };
   };
+  /** 桌宠窗是否接鼠标:光标在可见内容(精灵像素/名字/HUD/面板)上才接,其余透明处穿透给下面的窗口。 */
+  'pet:set-interactive': {
+    request: { interactive: boolean };
+    response: { ok: true };
+  };
+  /** 自绘拖动:按下 start → 主进程跟随光标挪窗(边走边夹在屏内);松开 end。 */
+  'pet:drag': {
+    request: { phase: 'start' | 'end' };
+    response: { ok: true };
+  };
+  /** 上报「身体」在窗口内的纵向范围(px),主进程据此夹屏(只要身体在屏内,面板区可悬出屏外)。 */
+  'pet:body': {
+    request: { top: number; bottom: number };
+    response: { ok: true };
+  };
 }
 
 export type IpcRequestChannel = keyof IpcRequestMap;
@@ -62,6 +77,8 @@ export interface IpcEventMap {
   'pet:tune-request': Record<string, never>;
   /** 某角色映射已更新 → 用该角色的桌宠重载映射。 */
   'pet:mapping-changed': { id: string };
+  /** 身体上下各剩多少屏幕(工作区)空间(px)→ 渲染层决定 hover 面板朝下还是朝上展开。只发给该桌宠窗。 */
+  'pet:room': { above: number; below: number };
 }
 
 export type IpcEventChannel = keyof IpcEventMap;

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, rmSync, readdirSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, rmSync, readdirSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { UsageLedger, type KVStore } from '../../src/main/pet/usage-ledger';
@@ -22,6 +22,15 @@ const rec = (output: number): string =>
     timestamp: `${DAY}T12:00:00`
   });
 
+/** 指定时间戳的一条用量(本地时间,无时区后缀)。 */
+const recAt = (output: number, ts: string): string =>
+  JSON.stringify({
+    type: 'assistant',
+    message: { usage: { input_tokens: 1, output_tokens: output, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } },
+    timestamp: ts
+  });
+const YESTERDAY = '2026-06-03T23:59:00';
+
 const recId = (output: number, id: string): string =>
   JSON.stringify({
     type: 'assistant',
@@ -40,15 +49,44 @@ describe('UsageLedger(增量摄取账本)', () => {
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 
-  it('基线不回算历史:首次只记 cursor,既有内容不计入', () => {
-    writeFileSync(file, `${rec(999)}\n`); // 装 pet 之前就有的历史
+  it('首次基线从当天 0 点起算:装上前当天已用的计入今日,更早的历史不回算', () => {
+    // 同一文件里:昨天 23:59 的历史 + 今天 00:00 起的用量(装 pet 之前就有)
+    writeFileSync(file, `${recAt(999, YESTERDAY)}\n${recAt(40, `${DAY}T00:00:00`)}\n${rec(60)}\n`);
+    const store = fakeStore();
+    const led = new UsageLedger(store, now, root);
+    const s = led.snapshot();
+    expect(s.today.output).toBe(100);
+    expect(s.allTime.output).toBe(100); // 昨天的 999 没算进来
+    expect(s.todayCostUSD).toBeGreaterThan(0);
+    expect(led.ingest()).toBe(0); // 补进来的是装上前的用量,不算「刚喂食」
+    // 换实例从同一 store 恢复:不重复补
+    const again = new UsageLedger(store, now, root);
+    again.ingest();
+    expect(again.snapshot().today.output).toBe(100);
+  });
+
+  it('首次基线:0 点前就没再改过的文件不读(不可能有今天的用量)', () => {
+    writeFileSync(file, `${rec(500)}\n`);
+    const old = new Date(YESTERDAY);
+    utimesSync(file, old, old); // mtime 在今天 0 点前
     const led = new UsageLedger(fakeStore(), now, root);
-    expect(led.ingest()).toBe(0);
-    expect(led.snapshot().allTime.output).toBe(0); // 历史没算进来
+    expect(led.snapshot().today.output).toBe(0);
+    appendFileSync(file, `${rec(5)}\n`); // 之后的增量照常计
+    expect(led.ingest()).toBe(5);
+  });
+
+  it('首次基线补今日后,0 点前的行即便因文件截断被重读也不计', () => {
+    writeFileSync(file, `${recAt(300, YESTERDAY)}\n`);
+    const led = new UsageLedger(fakeStore(), now, root);
+    expect(led.snapshot().allTime.output).toBe(0);
+    writeFileSync(file, ''); // 截断 → cursor 归零
+    led.ingest();
+    appendFileSync(file, `${recAt(300, YESTERDAY)}\n${rec(8)}\n`);
+    expect(led.ingest()).toBe(8);
   });
 
   it('增量只计新内容,记入今日 + 历史', () => {
-    writeFileSync(file, `${rec(100)}\n`); // 历史(基线后忽略)
+    writeFileSync(file, `${recAt(100, YESTERDAY)}\n`); // 历史(早于今天 0 点,基线不回算)
     const led = new UsageLedger(fakeStore(), now, root);
     led.ingest();
     appendFileSync(file, `${rec(30)}\n${rec(20)}\n`); // 新增 50
@@ -296,6 +334,20 @@ describe('UsageLedger(Codex:turn_context 声明模型)', () => {
     );
     led.ingest();
     expect(led.snapshot().todayCostUSD).toBeCloseTo(30 + 15, 6);
+  });
+
+  it('首次基线补今日:0 点前的 turn_context 仍决定今天 token_count 的计价模型,0 点前的用量不计', () => {
+    const before = '2026-06-02T12:00:00Z'; // 任何时区都早于本地 06-04 0 点
+    writeFileSync(
+      file,
+      `${JSON.stringify({ type: 'turn_context', timestamp: before, payload: { model: 'gpt-5.4' } })}\n` +
+        `${tokenCount(1_000_000, undefined, before)}\n${tokenCount(1_000_000)}\n`
+    );
+    const led = new UsageLedger(fakeStore(), now, root, codexSource(root));
+    const s = led.snapshot();
+    expect(s.today.output).toBe(1_000_000);
+    expect(s.allTime.output).toBe(1_000_000);
+    expect(s.todayCostUSD).toBeCloseTo(15, 6); // 按 gpt-5.4 $15/M,而不是兜底的 gpt-5.5
   });
 
   it('模型声明跨 tick / 跨实例持久(fileModels):后到的 token_count 仍按上次声明的模型计价', () => {

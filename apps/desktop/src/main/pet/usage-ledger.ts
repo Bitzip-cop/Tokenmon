@@ -63,6 +63,12 @@ function readRange(file: string, start: number, end: number): string {
     }
   }
 }
+/** ms 所在本地日的 0 点(与 dayKeyOf 的本地日期口径一致)。 */
+function startOfLocalDay(ms: number): number {
+  const d = new Date(ms);
+  d.setHours(0, 0, 0, 0);
+  return d.getTime();
+}
 function safeMtime(file: string): number {
   try {
     return statSync(file).mtimeMs;
@@ -137,6 +143,8 @@ function scanTail(
 export class UsageLedger {
   private state: UsageLedgerState;
   private readonly root: string;
+  /** 首次基线后待补「当天 0 点以来」的用量(构造时就摄取掉,不算作刚喂食)。 */
+  private backfillPending = false;
 
   constructor(
     private readonly store: KVStore,
@@ -146,6 +154,10 @@ export class UsageLedger {
   ) {
     this.root = root ?? source.root;
     this.state = this.load();
+    if (this.backfillPending) {
+      this.backfillPending = false;
+      this.ingest(); // 返回的 output 丢掉:这是装上之前的用量,不触发「正在吃」
+    }
   }
 
   private load(): UsageLedgerState {
@@ -213,16 +225,22 @@ export class UsageLedger {
         /* 损坏 → 重建基线 */
       }
     }
-    // 首次:打基线 —— 不回算历史 token。现有文件的当前大小记成 cursor,只从此刻往后累加。
+    // 首次:打基线 —— 从当天本地 0 点起算,不回算更早的历史 token。0 点后改过的文件 cursor 记 0(从头读,
+    // 0 点前的行由 countFromMs 滤掉,只推进 cursor);其余文件不可能有今天的用量,当前大小记成 cursor。
     const led = emptyLedger(dayKeyOf(null, this.now()));
-    for (const f of this.source.listFiles(this.root)) led.cursors[f] = Math.max(0, safeSize(f));
+    const midnight = startOfLocalDay(this.now());
+    led.countFromMs = midnight;
+    for (const f of this.source.listFiles(this.root)) {
+      led.cursors[f] = safeMtime(f) >= midnight ? 0 : Math.max(0, safeSize(f));
+    }
     const t = scanTail(this.root, this.source); // 基线:读尾部的最后产出时刻 + 当前额度(只取,不计 token)
     led.lastOutputTs = t.lastOutputTs;
     led.lastQuota = t.lastQuota;
     led.lastQuotaTs = t.lastQuotaTs;
     led.lastModel = t.lastModel;
     led.lastModelTs = t.lastModelTs;
-    this.store.set(this.source.ledgerKey, JSON.stringify(led));
+    this.store.set(this.source.ledgerKey, JSON.stringify(led)); // 先落盘(带 countFromMs):补今日前崩了,下次照样只补今天
+    this.backfillPending = true;
     log.info('usage ledger baselined', {
       source: this.source.id,
       startDate: led.petStartDate,
@@ -238,6 +256,7 @@ export class UsageLedger {
     const seen = new Set(this.state.countedIds); // 去重键(message.id/requestId),防同一 message 多行 usage 重复累加
     const fileModels = (this.state.fileModels ??= {}); // Codex:文件级「当前模型」(turn_context 声明,跨 tick 持久)
     const fileServiceTiers = (this.state.fileServiceTiers ??= {});
+    const countFrom = this.state.countFromMs;
     for (const f of this.source.listFiles(this.root)) {
       const size = safeSize(f);
       if (size < 0) continue;
@@ -266,6 +285,7 @@ export class UsageLedger {
           else delete fileServiceTiers[f]; // 新 turn 没声明档位，不能沿用上一个 turn 的 Fast
           continue;
         }
+        if (countFrom !== undefined && u.ts && Date.parse(u.ts) < countFrom) continue; // 早于起算点:不回算历史
         if (u.id && seen.has(u.id)) continue; // 同一 message 多行 usage:已计过 → 跳过(成本/喂养都不重复)
         if (u.id) seen.add(u.id);
         // 逐条计价:Claude 行自带 model;Codex 用文件级 curModel。该源不按美元算(pricing=null)则成本恒 0。

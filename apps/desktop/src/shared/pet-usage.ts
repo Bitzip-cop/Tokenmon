@@ -554,6 +554,9 @@ export class EatingTracker {
 export interface UsageLedgerState {
   /** 首次使用 pet 的基线日期(YYYY-MM-DD)。 */
   petStartDate: string;
+  /** 只计 ts 不早于此刻(epoch ms)的用量。新账本 = 首次启动当天本地 0 点:装上之前当天已用的也算进今日,
+   *  更早的历史不回算。旧账本无此字段 = 不过滤(它们的基线 cursor 已经挡住了历史)。 */
+  countFromMs?: number;
   /** 会话文件 → 已计入的字节偏移(增量摄取用)。 */
   cursors: Record<string, number>;
   /** 自 pet 起的总计。 */

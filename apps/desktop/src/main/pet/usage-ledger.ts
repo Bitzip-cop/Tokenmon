@@ -10,6 +10,9 @@ import {
   emptyTotals,
   costUSD,
   estimateUsageCost,
+  pricingForModel,
+  UNPRICED,
+  type ParsedLine,
   mergeQuotaSnapshots,
   moodFromActivity,
   MOOD_HAPPY_WITHIN_MS,
@@ -23,6 +26,7 @@ import {
   type CostWarning
 } from '@shared/pet-usage';
 import { PET_SOURCES, type PetSource } from './sources';
+import { readAgyTranscript } from './agy';
 import { createLogger } from '../logging/logger';
 
 const log = createLogger('pet:usage-ledger');
@@ -250,6 +254,63 @@ export class UsageLedger {
     return led;
   }
 
+  /** A price arriving after first launch can settle a pending cost without feeding the pet again. */
+  private settleAgyCosts(): void {
+    const pending = this.state.pendingAgyCosts;
+    if (!pending) return;
+    for (const [key, requests] of Object.entries(pending)) {
+      const model = key.slice(1); // Keys have a prefix so arbitrary model IDs are safe object keys.
+      if (!model || pricingForModel('agy', model) === UNPRICED) continue;
+      for (const { day, totals, billing } of requests) {
+        const estimate = estimateUsageCost('agy', model, totals, billing);
+        this.state.allTimeCostUSD = (this.state.allTimeCostUSD ?? 0) + estimate.cost;
+        const byDay = (this.state.byDayCost ??= {});
+        byDay[day] = (byDay[day] ?? 0) + estimate.cost;
+        this.recordWarnings(day, estimate.warnings);
+      }
+      delete pending[key];
+    }
+  }
+
+  private recordWarnings(day: string, warnings: CostWarning[]): void {
+    if (!warnings.length) return;
+    const byDay = (this.state.costWarningsByDay ??= {});
+    byDay[day] = [...new Set([...(byDay[day] ?? []), ...warnings])];
+  }
+
+  private *readNewEvents(file: string): Generator<ParsedLine> {
+    if (this.source.id === 'agy') {
+      const snapshots = (this.state.agyTranscripts ??= {});
+      if (!snapshots[file] && safeMtime(file) < (this.state.countFromMs ?? 0)) return;
+      const batch = readAgyTranscript(file, snapshots[file]);
+      if (batch) {
+        yield* batch.events;
+        snapshots[file] = batch.state;
+      }
+      return;
+    }
+
+    const size = safeSize(file);
+    if (size < 0) return;
+    let cursor = this.state.cursors[file] ?? 0;
+    if (cursor > size) {
+      cursor = 0;
+      delete this.state.fileModels?.[file];
+      delete this.state.fileServiceTiers?.[file];
+    }
+    if (size <= cursor) {
+      this.state.cursors[file] = cursor;
+      return;
+    }
+    const chunk = readRange(file, cursor, size);
+    const complete = chunk.slice(0, chunk.lastIndexOf('\n') + 1);
+    for (const line of complete.split('\n')) {
+      const event = this.source.parseLine(line);
+      if (event) yield event;
+    }
+    this.state.cursors[file] = cursor + Buffer.byteLength(complete, 'utf8');
+  }
+
   /** 扫该源所有会话增量计入(成本逐条按模型单价)。返回本次新增的 output token(用于喂养)。 */
   ingest(): number {
     let newOutput = 0;
@@ -257,46 +318,30 @@ export class UsageLedger {
     const fileModels = (this.state.fileModels ??= {}); // Codex:文件级「当前模型」(turn_context 声明,跨 tick 持久)
     const fileServiceTiers = (this.state.fileServiceTiers ??= {});
     const countFrom = this.state.countFromMs;
+    const isAgy = this.source.id === 'agy';
+    if (isAgy) this.settleAgyCosts();
     for (const f of this.source.listFiles(this.root)) {
-      const size = safeSize(f);
-      if (size < 0) continue;
-      let cur = this.state.cursors[f] ?? 0;
-      if (cur > size) {
-        cur = 0;
-        delete fileModels[f];
-        delete fileServiceTiers[f];
-      }
-      if (size <= cur) {
-        this.state.cursors[f] = cur;
-        continue;
-      }
-      const chunk = readRange(f, cur, size);
-      const lastNl = chunk.lastIndexOf('\n');
-      if (lastNl < 0) continue; // 还没有完整行,等下次
-      const completeText = chunk.slice(0, lastNl + 1);
-      let curModel: string | null = fileModels[f] ?? null;
-      for (const line of completeText.split('\n')) {
-        const u = this.source.parseLine(line);
-        if (!u) continue;
+      for (const u of this.readNewEvents(f)) {
         if (u.kind === 'model') {
-          curModel = u.model; // 此后该文件的用量按这个模型计价
           fileModels[f] = u.model;
           if (u.serviceTier) fileServiceTiers[f] = u.serviceTier;
           else delete fileServiceTiers[f]; // 新 turn 没声明档位，不能沿用上一个 turn 的 Fast
           continue;
         }
         if (countFrom !== undefined && u.ts && Date.parse(u.ts) < countFrom) continue; // 早于起算点:不回算历史
-        if (u.id && seen.has(u.id)) continue; // 同一 message 多行 usage:已计过 → 跳过(成本/喂养都不重复)
-        if (u.id) seen.add(u.id);
+        if (!isAgy && u.id && seen.has(u.id)) continue; // 同一 message 多行 usage:已计过 → 跳过(成本/喂养都不重复)
+        if (!isAgy && u.id) seen.add(u.id);
         // 逐条计价:Claude 行自带 model;Codex 用文件级 curModel。该源不按美元算(pricing=null)则成本恒 0。
-        const eff = u.model ?? curModel;
+        const eff = u.model ?? fileModels[f] ?? null;
         const billing = { ...u.billing, serviceTier: u.billing?.serviceTier ?? fileServiceTiers[f] };
         const estimate = this.source.pricing ? estimateUsageCost(this.source.id, eff, u.totals, billing) : { cost: 0, warnings: [] };
         const day = dayKeyOf(u.ts, this.now());
         applyUsage(this.state, u.totals, day, u.ts, estimate.cost);
-        if (Object.values(u.totals).some(n => n > 0) && estimate.warnings.length) {
-          const byDay = (this.state.costWarningsByDay ??= {});
-          byDay[day] = [...new Set([...(byDay[day] ?? []), ...estimate.warnings])];
+        if (estimate.warnings.includes('pending-price')) {
+          const pending = (this.state.pendingAgyCosts ??= {});
+          (pending[':' + (eff ?? '')] ??= []).push({ day, totals: u.totals, billing });
+        } else if (Object.values(u.totals).some(n => n > 0)) {
+          this.recordWarnings(day, estimate.warnings);
         }
         newOutput += u.totals.output;
         if (eff && eff !== '<synthetic>' && u.ts && (!this.state.lastModelTs || u.ts >= this.state.lastModelTs)) {
@@ -310,7 +355,6 @@ export class UsageLedger {
           this.state.lastQuotaTs = u.ts;
         }
       }
-      this.state.cursors[f] = cur + Buffer.byteLength(completeText, 'utf8'); // 按字节推进
     }
     this.state.countedIds = Array.from(seen).slice(-3000); // 限长:只留最近 3000 个去重键
     this.store.set(this.source.ledgerKey, JSON.stringify(this.state));
@@ -327,8 +371,11 @@ export class UsageLedger {
     lastQuota: PetQuota | null;
     lastModel: string | null;
     costWarnings: CostWarning[];
+    allTimePricePending: boolean;
   } {
     const todayKey = dayKeyOf(null, this.now());
+    const pending = Object.values(this.state.pendingAgyCosts ?? {});
+    const warnings = this.state.costWarningsByDay?.[todayKey] ?? [];
     return {
       today: this.state.byDay[todayKey] ?? emptyTotals(),
       allTime: this.state.allTime,
@@ -339,7 +386,8 @@ export class UsageLedger {
       lastOutputTs: this.state.lastOutputTs,
       lastQuota: this.state.lastQuota ?? null,
       lastModel: this.state.lastModel ?? null,
-      costWarnings: this.state.costWarningsByDay?.[todayKey] ?? []
+      allTimePricePending: pending.length > 0,
+      costWarnings: pending.some(requests => requests.some(r => r.day === todayKey)) ? [...warnings, 'pending-price'] : warnings
     };
   }
 }
@@ -385,7 +433,7 @@ export class PetUsageService {
       const newOutput = this.ledger.ingest();
       const now = this.now();
       if (newOutput > 0) this.eating.fed(now);
-      const { today, allTime, todayCostUSD, allTimeCostUSD, petStartDate, lastOutputTs, lastQuota, lastModel, costWarnings } =
+      const { today, allTime, todayCostUSD, allTimeCostUSD, petStartDate, lastOutputTs, lastQuota, lastModel, costWarnings, allTimePricePending } =
         this.ledger.snapshot();
       const parsed = lastOutputTs ? Date.parse(lastOutputTs) : NaN;
       const lastOutputMs = Number.isNaN(parsed) ? null : parsed;
@@ -402,7 +450,8 @@ export class PetUsageService {
         quota: lastQuota,
         showCost: this.source.pricing != null,
         lastModel,
-        costWarnings
+        costWarnings,
+        allTimePricePending
       });
     } catch (e) {
       log.warn('pet usage tick failed', { source: this.source.id, message: String(e).slice(0, 160) });

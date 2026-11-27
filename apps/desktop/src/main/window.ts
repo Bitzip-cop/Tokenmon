@@ -1,7 +1,7 @@
 // 桌宠悬浮窗创建(Pet 版:旧主窗口 createMainWindow 已随画布/工作台移出,见 docs/legacy-canvas-ui.md)。
 import { app, BrowserWindow, screen, Menu, clipboard, dialog, type Rectangle } from 'electron';
 import { join } from 'node:path';
-import type { PetSourceId } from '@shared/pet-usage';
+import { PET_SOURCE_LABELS, type PetSourceId } from '@shared/pet-usage';
 import { PET_PANEL_SPACE } from '@shared/constants';
 import { listCharacters, parsePetId, importCharacter } from './pet/characters';
 import { bodyRectOnScreen, clampPetWindow, roomAroundBody, type BodySpan } from './pet/placement';
@@ -64,7 +64,6 @@ const BODY_H_EST = Math.round(FRAME_H * PET_SCALE) + 42;
 const OVERLAY_H = PET_PANEL_SPACE * 2 + BODY_H_EST;
 const OVERLAY_GAP = 12; // 多只宠物并排时的间距
 const DRAG_TICK_MS = 8; // 自绘拖动时读光标的间隔(~120Hz,ProMotion 屏上也跟手)
-const PET_SOURCE_LABELS: Record<PetSourceId, string> = { claude: 'Claude', codex: 'Codex' };
 
 /** 桌宠窗的鼠标/拖动/摆放控制(按 webContents.id 索引,供 IPC 处理器找到发请求的那只窗)。 */
 export interface PetOverlayControl {

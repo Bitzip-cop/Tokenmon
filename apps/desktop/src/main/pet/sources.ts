@@ -1,4 +1,4 @@
-// 桌宠用量来源配置:Claude Code / Codex 各一只。两者差异(根目录、行解析、文件遍历、账本键)集中在这里。
+// Each local agent has its own discovery, parser and persistent ledger.
 import { readdirSync, existsSync, type Dirent } from 'node:fs';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
@@ -6,10 +6,12 @@ import {
   parseUsage,
   parseCodexUsage,
   DEFAULT_PRICING,
+  UNPRICED,
   type ParsedLine,
   type PetSourceId,
   type Pricing
 } from '@shared/pet-usage';
+import { listAgyTranscripts, parseAgyUsage } from './agy';
 
 export interface PetSource {
   id: PetSourceId;
@@ -88,6 +90,10 @@ export function codexHome(): string {
   return v && v.trim() ? v : join(homedir(), '.codex');
 }
 
+export function agyHome(): string {
+  return process.env.ANTIGRAVITY_APP_DATA_DIR?.trim() || join(homedir(), '.gemini', 'antigravity-cli');
+}
+
 export const PET_SOURCES: Record<PetSourceId, PetSource> = {
   claude: {
     id: 'claude',
@@ -104,6 +110,14 @@ export const PET_SOURCES: Record<PetSourceId, PetSource> = {
     parseLine: parseCodexUsage,
     listFiles: listRecursive,
     pricing: DEFAULT_PRICING.gpt55 // 默认档(GPT-5.5);逐条按 turn_context 声明的模型精准选档
+  },
+  agy: {
+    id: 'agy',
+    root: join(agyHome(), 'brain'),
+    ledgerKey: 'pet-usage-ledger-agy',
+    parseLine: parseAgyUsage,
+    listFiles: listAgyTranscripts,
+    pricing: UNPRICED // No default model rate. Keep unmatched requests pending.
   }
 };
 
@@ -113,6 +127,6 @@ export const PET_SOURCES: Record<PetSourceId, PetSource> = {
  * 装了但还没产生会话的也算,宠会从 0 开始等着被喂。
  */
 export function detectedSources(): PetSource[] {
-  const roots: Record<PetSourceId, string> = { claude: claudeConfigDir(), codex: codexHome() };
+  const roots: Record<PetSourceId, string> = { claude: claudeConfigDir(), codex: codexHome(), agy: agyHome() };
   return (Object.values(PET_SOURCES) as PetSource[]).filter((s) => existsSync(roots[s.id]));
 }

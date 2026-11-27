@@ -3,7 +3,7 @@
 // ccusage 等用量工具同源)。换算成 $/MTok 后经 setPricingOverrides 注入 pricingForModel 的远端表;
 // 结果缓存在 app_state(只存换算后的相关条目,原始 JSON ~2MB 不落库),离线重启直接用上次的表,
 // 完全拉不到则回退 pet-usage.ts 的内置 DEFAULT_PRICING 分档 —— 三层兜底,永不算崩。
-import { setPricingOverrides, hasMissingModelPrices, type Pricing, type TokenRates } from '@shared/pet-usage';
+import { setPricingOverrides, hasMissingModelPrices, type Pricing, type ModelRates, type TokenRates } from '@shared/pet-usage';
 import type { KVStore } from './usage-ledger';
 import { createLogger } from '../logging/logger';
 
@@ -21,7 +21,7 @@ interface PricingCache {
   fetchedAt: number;
   overrides: Record<string, Pricing>;
 }
-const CACHE_VERSION = 2;
+const CACHE_VERSION = 3;
 const CHECK_MS = 60_000;
 const RETRY_MS = 60 * 60_000;
 
@@ -34,6 +34,7 @@ function validPricing(value: unknown, depth = 0): value is Pricing {
   if (!value || typeof value !== 'object' || depth > 1) return false;
   const p = value as Pricing;
   if (!Object.keys(FIELDS).every(k => validPrice(p[k as keyof TokenRates]))) return false;
+  if (p.reasoningOutput !== undefined && !validPrice(p.reasoningOutput)) return false;
   if (p.longContext && (!Array.isArray(p.longContext) || !p.longContext.every(b =>
     b && validPrice(b.aboveInputTokens) && b.aboveInputTokens > 0 && b.rates &&
     Object.values(b.rates).every(validPrice)))) return false;
@@ -44,46 +45,61 @@ function validPricing(value: unknown, depth = 0): value is Pricing {
 
 /** 保留上游的服务档位与上下文阶梯；新型号沿用同一字段协议即可自动适配。 */
 export function toOverrides(raw: Record<string, unknown>): Record<string, Pricing> {
-  const out: Record<string, Pricing> = {};
+  const out: Record<string, Pricing> = Object.create(null);
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
   for (const [key, val] of Object.entries(raw)) {
     if (!val || typeof val !== 'object') continue;
     const e = val as Record<string, unknown>;
     const provider = e.litellm_provider;
-    if (provider !== 'anthropic' && provider !== 'openai') continue;
+    if (provider !== 'anthropic' && provider !== 'openai' && provider !== 'gemini') continue;
     const m = key.slice(key.lastIndexOf('/') + 1).toLowerCase();
-    if (!m.startsWith('claude-') && !m.startsWith('gpt-')) continue;
-    const readRates = (suffix: string): Partial<TokenRates> => {
-      const rates: Partial<TokenRates> = {};
+    if (provider === 'gemini') {
+      // Keep native text models, including future IDs which may use a new family name.
+      if (e.mode ? e.mode !== 'chat' && e.mode !== 'responses' : !m.startsWith('gemini-')) continue;
+    } else if (!m.startsWith('claude-') && !m.startsWith('gpt-')) continue;
+    const readRates = (suffix: string): Partial<ModelRates> => {
+      const rates: Partial<ModelRates> = {};
       for (const [field, name] of Object.entries(FIELDS)) {
         const v = e[name + suffix];
         if (validPrice(v) && Number.isFinite(v * 1e6)) rates[field as keyof TokenRates] = v * 1e6;
       }
+      const reasoning = e['output_cost_per_reasoning_token' + suffix];
+      if (provider === 'gemini' && validPrice(reasoning) && Number.isFinite(reasoning * 1e6)) rates.reasoningOutput = reasoning * 1e6;
       return rates;
     };
     const base = readRates('');
     if (base.input == null || base.output == null) continue;
     const price: Pricing = {
       rulesVersion: 2,
+      ...base,
       input: base.input, output: base.output,
       cacheWrite: base.cacheWrite ?? (provider === 'anthropic' ? base.input * 1.25 : 0),
       cacheRead: base.cacheRead ?? (provider === 'anthropic' ? base.input * 0.1 : 0)
     };
-    const missingRates = (['cacheWrite', 'cacheRead'] as const).filter(k => base[k] == null && provider === 'openai');
+    const missingRates = (['cacheWrite', 'cacheRead'] as const).filter(k => base[k] == null && provider !== 'anthropic');
     if (missingRates.length) price.missingRates = missingRates;
     const thresholds = new Map<number, string>();
     for (const name of Object.keys(e)) {
-      const match = name.match(/^input_cost_per_token_above_(\d+)(k)?_tokens(?:_|$)/);
+      const match = name.match(/^(?:input_cost_per_token|output_cost_per_token|cache_read_input_token_cost|cache_creation_input_token_cost|output_cost_per_reasoning_token)_above_(\d+)(k)?_tokens(?:_|$)/);
       if (match) thresholds.set(Number(match[1]) * (match[2] ? 1000 : 1), `_above_${match[1]}${match[2] ?? ''}_tokens`);
     }
     const bands = (tierSuffix: string): Pricing['longContext'] => {
       const result: NonNullable<Pricing['longContext']> = [];
       for (const [aboveInputTokens, suffix] of thresholds) {
         const rates = readRates(suffix + tierSuffix);
-        // 输入/输出都明确才采用该阶梯，不凭比例猜测新的计价规则。
-        if (rates.input != null && rates.output != null) result.push({ aboveInputTokens, rates });
+        // Google can publish an individual rate change at a threshold.
+        if (provider === 'gemini' ? Object.keys(rates).length > 0 : rates.input != null && rates.output != null) {
+          result.push({ aboveInputTokens, rates });
+        }
       }
-      return result.length ? result.sort((a, b) => a.aboveInputTokens - b.aboveInputTokens) : undefined;
+      if (!result.length) return undefined;
+      result.sort((a, b) => a.aboveInputTokens - b.aboveInputTokens);
+      if (provider === 'gemini') {
+        for (let i = 1; i < result.length; i++) {
+          result[i].rates = { ...result[i - 1].rates, ...result[i].rates };
+        }
+      }
+      return result;
     };
     const longContext = bands('');
     if (longContext) price.longContext = longContext;
@@ -92,6 +108,7 @@ export function toOverrides(raw: Record<string, unknown>): Record<string, Pricin
       if (rates.input == null || rates.output == null) continue;
       // 缺少缓存档位价时沿用基础缓存价，不凭输入折扣推算；缺省被标记供估算提示。
       const tierPrice: Pricing = { ...price, ...rates };
+      if (rates.reasoningOutput === undefined && price.reasoningOutput === price.output) delete tierPrice.reasoningOutput;
       tierPrice.missingRates = (['cacheWrite', 'cacheRead'] as const).filter(k => rates[k] == null && price[k] > 0);
       delete tierPrice.longContext;
       delete tierPrice.tiers;

@@ -12,12 +12,11 @@ import { AppStateRepository } from './db/repositories/app-state-repository';
 import { EventSender, registerIpcHandlers } from './ipc';
 import { createPetOverlay } from './window';
 import { createLogger } from './logging/logger';
-import type { PetSourceId } from '@shared/pet-usage';
+import { PET_SOURCE_LABELS, type PetSourceId } from '@shared/pet-usage';
 
 const log = createLogger('main:app');
 
-const PET_SOURCE_LABELS: Record<PetSourceId, string> = { claude: 'Claude', codex: 'Codex' };
-const PET_SOURCE_ORDER: PetSourceId[] = ['claude', 'codex'];
+const PET_SOURCE_ORDER: PetSourceId[] = Object.keys(PET_SOURCE_LABELS) as PetSourceId[];
 
 // 持有悬浮窗引用:Electron 窗口若没有 JS 引用可能被 GC → 窗口消失。closed 时清掉。
 const petWindows: Partial<Record<PetSourceId, BrowserWindow>> = {};
@@ -78,7 +77,7 @@ function openDetectedPets(): void {
         type: 'info',
         message: 'No coding agent found',
         detail:
-          'Tokenmon visualizes local usage from Claude Code (~/.claude) or Codex (~/.codex), but neither was found on this machine. The pet will start eating once you use one of these tools.'
+          'Tokenmon visualizes local usage from Claude Code, Codex and Antigravity CLI (agy). No local agent directory was found. The pet will start eating once you use one of these tools.'
       });
       openPet('claude', 0);
     }

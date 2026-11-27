@@ -108,7 +108,7 @@ describe('automatic price updates', () => {
   it('upgrades a legacy cache immediately, retaining it on failure and retrying hourly', async () => {
     vi.useFakeTimers(); vi.setSystemTime(200_000_000);
     const kv = store();
-    kv.set('model-pricing-cache', JSON.stringify({ fetchedAt: Date.now(), overrides: { 'gpt-6-astra': { input: 10, output: 50, cacheRead: 1, cacheWrite: 12.5 } } }));
+    kv.set('model-pricing-cache', JSON.stringify({ schemaVersion: 2, fetchedAt: Date.now(), overrides: { 'gpt-6-astra': { input: 10, output: 50, cacheRead: 1, cacheWrite: 12.5 } } }));
     const fetch = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ ok: true, json: async () => fixture });
     const updater = new PricingUpdater(kv, fetch);
     try {
@@ -117,14 +117,14 @@ describe('automatic price updates', () => {
       expect(estimate(usage()).cost).toBeCloseTo(0.1395);
       await vi.advanceTimersByTimeAsync(3_600_000);
       expect(fetch).toHaveBeenCalledTimes(2);
-      expect(JSON.parse(kv.data['model-pricing-cache']).schemaVersion).toBe(2);
+      expect(JSON.parse(kv.data['model-pricing-cache']).schemaVersion).toBe(3);
       expect(estimate(usage(), 'fast').cost).toBeCloseTo(0.279);
     } finally { updater.stop(); }
   });
   it('refreshes a fresh cache when an unknown model is observed and prevents duplicate requests', async () => {
     vi.useFakeTimers(); vi.setSystemTime(200_000_000);
     const kv = store();
-    kv.set('model-pricing-cache', JSON.stringify({ schemaVersion: 2, fetchedAt: Date.now(), overrides: toOverrides(fixture) }));
+    kv.set('model-pricing-cache', JSON.stringify({ schemaVersion: 3, fetchedAt: Date.now(), overrides: toOverrides(fixture) }));
     let finish!: (value: unknown) => void;
     const fetch = vi.fn(() => new Promise(resolve => { finish = resolve; }));
     const updater = new PricingUpdater(kv, fetch as unknown as typeof globalThis.fetch);

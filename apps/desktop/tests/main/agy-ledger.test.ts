@@ -1,0 +1,164 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { listAgyTranscripts, parseAgyUsage } from '../../src/main/pet/agy';
+import { PricingUpdater, toOverrides } from '../../src/main/pet/pricing-updater';
+import { PET_SOURCES } from '../../src/main/pet/sources';
+import { UsageLedger } from '../../src/main/pet/usage-ledger';
+import { estimateUsageCost, petSourceId, setPricingOverrides } from '../../src/shared/pet-usage';
+
+const roots: string[] = [];
+const now = new Date(2025, 4, 12, 12).getTime();
+const day = 86_400_000;
+const model = 'gemini-future-high';
+const entry = {
+  litellm_provider: 'gemini', input_cost_per_token: 2e-6, output_cost_per_token: 10e-6,
+  cache_read_input_token_cost: 0.1e-6
+};
+const prices = { 'gemini/gemini-future': entry };
+const totals = { input: 20, output: 8, cacheRead: 80, cacheWrite: 0 };
+const cost = (20 * 2 + 8 * 10 + 80 * 0.1) / 1e6;
+
+function line(step: number, extra: Record<string, unknown> = {}): string {
+  return JSON.stringify({
+    step_index: step, status: 'DONE', type: 'PLANNER_RESPONSE', created_at: new Date(now).toISOString(),
+    model, input_tokens: 20, output_tokens: 8, cache_read_tokens: 80, thinking_tokens: 5, ...extra
+  }) + '\n';
+}
+function fixture() {
+  const root = mkdtempSync(join(tmpdir(), 'tokenmon-agy-'));
+  roots.push(root);
+  const path = (session: string) => join(root, session, '.system_generated', 'logs', 'transcript.jsonl');
+  const file = path('a');
+  const other = path('b');
+  for (const f of [file, other]) mkdirSync(dirname(f), { recursive: true });
+  const data = new Map<string, string>();
+  const store = { get: (key: string) => data.get(key) ?? null, set: (key: string, value: string) => { data.set(key, value); } };
+  return { root, file, other, store };
+}
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+  setPricingOverrides({});
+  vi.useRealTimers();
+});
+
+describe('agy local ledger', () => {
+  it('reads disjoint counters, includes thinking once and ignores partial or malformed steps', () => {
+    expect(parseAgyUsage(line(0))).toMatchObject({ model, totals, id: '0' });
+    expect(parseAgyUsage(line(0, { cache_write_tokens: 7 }))?.totals.cacheWrite).toBe(7);
+    expect(parseAgyUsage(line(0, { input_tokens: -4 }))?.billing?.incompleteUsage).toBe(true);
+    for (const bad of ['null', '{}', '{', line(-1), line(1, { status: 'ACTIVE' }), line(1, { created_at: 'invalid' })]) {
+      expect(parseAgyUsage(bad)).toBeNull();
+    }
+    expect(petSourceId('agy')).toBe('agy');
+    expect(petSourceId('constructor')).toBe('claude');
+  });
+
+  it('counts each completed step once across mirrors, rewrites, sessions, restart and midnight', () => {
+    setPricingOverrides(toOverrides(prices));
+    const { root, file, other, store } = fixture();
+    const logDir = dirname(file);
+    mkdirSync(join(logDir, 'chunks', 'transcript'), { recursive: true });
+    writeFileSync(join(logDir, 'transcript_full.jsonl'), line(0));
+    writeFileSync(join(logDir, 'chunks', 'transcript', '00000000.jsonl'), line(1));
+    const old = line(0, { created_at: new Date(now - day).toISOString() });
+    writeFileSync(file, old + line(1) + line(2, { status: 'ACTIVE' }));
+    writeFileSync(other, line(1));
+    expect(listAgyTranscripts(root).sort()).toEqual([file, other]);
+    let clock = now;
+    const open = () => new UsageLedger(store, () => clock, root, PET_SOURCES.agy);
+    let ledger = open();
+    expect(ledger.snapshot().today.output).toBe(16);
+    expect(ledger.snapshot().todayCostUSD).toBeCloseTo(2 * cost, 12);
+    expect(ledger.ingest()).toBe(0);
+    writeFileSync(file, line(1) + line(2).trimEnd());
+    expect(ledger.ingest()).toBe(0);
+    appendFileSync(file, '\n');
+    expect(ledger.ingest()).toBe(8);
+    ledger = open();
+    expect(ledger.ingest()).toBe(0);
+    clock += day;
+    writeFileSync(file, line(2) + line(3, { created_at: new Date(clock).toISOString() }));
+    expect(ledger.ingest()).toBe(8);
+    expect(ledger.snapshot()).toMatchObject({ today: totals, allTime: { output: 32 }, lastModel: model });
+    expect(ledger.snapshot().allTimeCostUSD).toBeCloseTo(4 * cost, 12);
+  });
+
+  it('remembers a rewritten conversation past the append-only ledger deduplication window', () => {
+    const { root, file, store } = fixture();
+    setPricingOverrides(toOverrides(prices));
+    const history = Array.from({ length: 3010 }, (_, i) => line(i)).join('');
+    writeFileSync(file, history);
+    const ledger = new UsageLedger(store, () => now, root, PET_SOURCES.agy);
+    expect(ledger.snapshot().allTime.output).toBe(3010 * 8);
+    writeFileSync(file, history + line(3010));
+    expect(ledger.ingest()).toBe(8);
+    expect(ledger.snapshot().allTime.output).toBe(3011 * 8);
+  });
+
+  it('refreshes a missing model automatically, settles the original day once and preserves old prices after a rate change', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(now);
+    const { root, file, store } = fixture();
+    const fetched = vi.fn().mockResolvedValue({ ok: true, json: async () => prices });
+    store.set('model-pricing-cache', JSON.stringify({ schemaVersion: 3, fetchedAt: now, overrides: {
+      'claude-test': { input: 1, output: 1, cacheRead: 1, cacheWrite: 1 }
+    } }));
+    const updater = new PricingUpdater(store, fetched);
+    updater.start();
+    try {
+      writeFileSync(file, line(0));
+      let ledger = new UsageLedger(store, Date.now, root, PET_SOURCES.agy);
+      expect(ledger.snapshot()).toMatchObject({ today: totals, allTimePricePending: true, costWarnings: ['pending-price'] });
+      expect(fetched).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(fetched).toHaveBeenCalledTimes(1);
+      vi.setSystemTime(now + day);
+      ledger = new UsageLedger(store, Date.now, root, PET_SOURCES.agy);
+      expect(ledger.ingest()).toBe(0);
+      expect(ledger.snapshot().allTimeCostUSD).toBeCloseTo(cost, 12);
+      expect(ledger.snapshot().todayCostUSD).toBe(0);
+      expect(ledger.snapshot().allTimePricePending).toBe(false);
+      fetched.mockResolvedValue({ ok: true, json: async () => ({
+        'gemini/gemini-future': { ...entry, output_cost_per_token: 20e-6 }
+      }) });
+      await vi.advanceTimersByTimeAsync(60_000);
+      appendFileSync(file, line(1, { created_at: new Date(Date.now()).toISOString() }));
+      expect(ledger.ingest()).toBe(8);
+      expect(ledger.snapshot().todayCostUSD).toBeCloseTo(cost + 80 / 1e6, 12);
+      expect(ledger.snapshot().allTimeCostUSD).toBeCloseTo(2 * cost + 80 / 1e6, 12);
+      expect(ledger.ingest()).toBe(0);
+    } finally { updater.stop(); }
+  });
+
+  it('loads a new Google model family, sparse context bands and a published reasoning rate', () => {
+    const tokens = { ...totals, input: 21 };
+    setPricingOverrides(toOverrides({ 'gemini/new-family': {
+      ...entry, mode: 'chat', output_cost_per_reasoning_token: 12e-6,
+      cache_read_input_token_cost_above_100_tokens: 0.3e-6,
+      input_cost_per_token_above_120_tokens: 5e-6
+    } }));
+    const expected = (21 * 2 + 3 * 10 + 5 * 12 + 80 * 0.3) / 1e6;
+    expect(estimateUsageCost('agy', 'new-family-high', tokens, { thinkingTokens: 5 }).cost).toBeCloseTo(expected, 12);
+    expect(estimateUsageCost('agy', 'new-family-high', { ...tokens, input: 41 }, { thinkingTokens: 5 }).cost)
+      .toBeCloseTo((41 * 5 + 3 * 10 + 5 * 12 + 80 * 0.3) / 1e6, 12);
+    expect(estimateUsageCost('agy', 'new-family-low', tokens).warnings).toContain('missing-thinking');
+  });
+
+  it('uses the exact variant first and follows published context and service-tier rates per request', () => {
+    const band = {
+      ...entry, input_cost_per_token_above_100_tokens: 4e-6,
+      output_cost_per_token_above_100_tokens: 20e-6, cache_read_input_token_cost_above_100_tokens: 0.2e-6,
+      input_cost_per_token_priority: 6e-6, output_cost_per_token_priority: 30e-6, cache_read_input_token_cost_priority: 0.3e-6
+    };
+    setPricingOverrides(toOverrides({ 'gemini/gemini-future': band, ['gemini/' + model]: entry }));
+    expect(estimateUsageCost('agy', model, totals).cost).toBeCloseTo(cost, 12);
+    expect(estimateUsageCost('agy', model, totals, { serviceTier: 'priority' }).warnings).toContain('unsupported-tier');
+    const price = (input: number, serviceTier?: string) => estimateUsageCost('agy', 'gemini-future-low', { ...totals, input }, { serviceTier });
+    expect(price(20, 'priority').cost).toBeCloseTo(3 * cost, 12);
+    expect(price(20).cost).toBeCloseTo(cost, 12);
+    expect(price(21).cost).toBeCloseTo((21 * 4 + 8 * 20 + 80 * 0.2) / 1e6, 12);
+    expect(estimateUsageCost('agy', 'unlisted', totals)).toEqual({ cost: 0, warnings: ['pending-price'] });
+  });
+});

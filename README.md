@@ -6,7 +6,7 @@
   <img src="docs/assets/banner.png" width="420" alt="Clawd and Chispa, the default Tokenmon characters" />
 </p>
 
-Tokenmon sits on your desktop and turns your local **Claude Code** and **Codex** token usage into a living pixel pet: every token you burn is food. It munches while you code, stays happy while you ship, gets bored when you idle — and sulks if you abandon it for two days.
+Tokenmon sits on your desktop and turns your local **Claude Code**, **Codex** and **Antigravity CLI (agy)** token usage into a living pixel pet: every token you burn is food. It munches while you code, stays happy while you ship, gets bored when you idle — and sulks if you abandon it for two days.
 
 > 中文说明见 [README.zh.md](README.zh.md)
 
@@ -18,7 +18,7 @@ Tokenmon sits on your desktop and turns your local **Claude Code** and **Codex**
 - ⏳ **Real quota** (Codex) — available rate-limit windows read straight from session logs, shown on hover.
 - 🎭 **Characters** — Clawd & Chispa bundled; import any [codex-pets](https://www.npmjs.com/package/codex-pets) character via right-click → *Import from Clipboard*; remap animation rows per character via *Action Mapping*.
 - 🔒 **Local-first** — your usage data never leaves your machine. No telemetry, no accounts, no server. Network requests fetch public model prices automatically and character sprites when requested.
-- ⚙️ **Zero config** — auto-detects which tools you have (`~/.claude`, `~/.codex`) and shows one pet per tool.
+- ⚙️ **Zero config** — auto-detects which tools you have (`~/.claude`, `~/.codex`, `~/.gemini/antigravity-cli`) and shows one pet per tool.
 
 ## Install (macOS, Apple Silicon)
 
@@ -26,7 +26,7 @@ Tokenmon sits on your desktop and turns your local **Claude Code** and **Codex**
 2. Drag **Tokenmon** into Applications.
 3. First launch: **right-click the app → Open** (the build is ad-hoc signed, not notarized — macOS will warn once).
 
-The pets appear at the bottom-right of your screen. Hover for today's numbers, drag to move (a pet can sit right against the screen edge), and right-click a pet to change or close it. Only the visible pet takes the mouse — empty space around it clicks through to whatever is underneath. You can also close a specific Claude or Codex pet from the Tokenmon menu bar icon; **Re-open pets** restores closed pets.
+The pets appear at the bottom-right of your screen. Hover for today's numbers, drag to move (a pet can sit right against the screen edge), and right-click a pet to change or close it. Only the visible pet takes the mouse — empty space around it clicks through to whatever is underneath. You can also close an individual pet from the Tokenmon menu bar icon; **Re-open pets** restores closed pets.
 
 > **Note:** Tokenmon starts counting from midnight of the day you first launch it — usage from earlier days isn't backfilled. The cost shown is an API-equivalent estimate; subscription plans aren't actually billed per token.
 
@@ -49,6 +49,7 @@ All optional, via environment variables:
 |---|---|---|
 | `CLAUDE_CONFIG_DIR` | Claude Code config root | `~/.claude` |
 | `CODEX_HOME` | Codex home | `~/.codex` |
+| `ANTIGRAVITY_APP_DATA_DIR` | agy data directory | `~/.gemini/antigravity-cli` |
 | `TOKENMON_PET_SCALE` | Pet size (0.3–1.2) | `0.55` |
 | `TOKENMON_MOOD_HAPPY_MIN` | Minutes since last output to stay happy | `30` |
 | `TOKENMON_MOOD_SAD_HOURS` | Hours without output until sad | `48` |
@@ -57,7 +58,11 @@ All optional, via environment variables:
 
 Cost = `(input × in + output × out + cache_write × cw + cache_read × cr) / 1,000,000`, using disjoint input categories and the rate for each request. Codex ordinary input is `input_tokens - cached_input_tokens - cache_write_input_tokens`.
 
-LiteLLM's public price table refreshes automatically every 24 hours; unknown Codex models prompt an earlier check (within a minute, throttled to once per hour). Failures retain cached/builtin prices and retry hourly. Model additions and price/band changes using the supported schema need no app update; new billing rules or log fields require a code update. There is no guarantee that community data is immediately current or complete.
+agy reads completed steps from `brain/<conversation>/.system_generated/logs/transcript.jsonl`. Each step records ordinary input separately from cache reads. Output includes thinking. The hover panel shows today's usage and totals since the first tracked day.
+
+The agy model label comes from each step. An exact API price takes precedence over the base model price for an effort variant such as `-high`. A request without a matching public price contributes tokens immediately and shows a pending cost. When a price becomes available, its cost is added once to the original day. Already priced requests retain their recorded cost.
+
+LiteLLM's public price table refreshes automatically every 24 hours; unknown Codex or agy models prompt an earlier check (within a minute, throttled to once per hour). Failures retain cached/builtin prices and retry hourly. Model additions and price/band changes using the supported schema need no app update; new billing rules or log fields require a code update. There is no guarantee that community data is immediately current or complete.
 
 For Astra and GPT-5.6, requests above 272,000 input tokens use the long-context rates; Fast/priority, Flex and Batch rates are read from the table when provided. A missing service tier uses Standard with a visible warning. Missing cache-write counts or prices also generate warnings. These estimates exclude tool-call fees, regional uplifts and account-specific billing. Subscription limits are separate.
 

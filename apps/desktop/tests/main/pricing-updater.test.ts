@@ -75,7 +75,7 @@ describe('PricingUpdater', () => {
   it('缓存新鲜则不拉;离线启动用缓存表', async () => {
     const store = fakeStore();
     store.data['model-pricing-cache'] = JSON.stringify({
-      schemaVersion: 2,
+      schemaVersion: 3,
       fetchedAt: 999_000,
       overrides: { 'claude-fable-5': { input: 11, output: 55, cacheWrite: 13.75, cacheRead: 1.1 } }
     });

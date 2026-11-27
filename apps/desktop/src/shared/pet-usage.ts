@@ -40,6 +40,8 @@ export interface ParsedModelLine {
   serviceTier?: string;
 }
 export interface BillingContext {
+  incompleteUsage?: boolean;
+  thinkingTokens?: number;
   inputTokens?: number;
   serviceTier?: string;
   cacheWriteReported?: boolean;
@@ -220,9 +222,12 @@ export interface TokenRates {
   cacheRead: number;
 }
 /** 按请求选择价格。远端规则保留阈值/服务档位，不从模型版本号推断未来费率。 */
-export interface Pricing extends TokenRates {
+export interface ModelRates extends TokenRates {
+  reasoningOutput?: number;
+}
+export interface Pricing extends ModelRates {
   rulesVersion?: 2;
-  longContext?: Array<{ aboveInputTokens: number; rates: Partial<TokenRates> }>;
+  longContext?: Array<{ aboveInputTokens: number; rates: Partial<ModelRates> }>;
   tiers?: Record<string, Pricing>;
   missingRates?: Array<keyof TokenRates>;
 }
@@ -274,14 +279,27 @@ const OPENAI_BUILTINS: Record<string, string> = {
 // pricing-updater(主进程)定期拉社区维护的模型价目表后注入;键为模型 id 全名(小写)。
 // 查价顺序:远端表精确命中 > 远端表去日期/后缀命中 > 内置分档启发式。厂商发新模型时远端表
 // 通常当天更新 → 无需改代码即可按新价计费;真没命中也只是落到该源主力档兜底,不会算崩。
-let PRICING_OVERRIDES: Record<string, Pricing> = {};
+let PRICING_OVERRIDES: Record<string, Pricing> = Object.create(null);
 const missingModels = new Set<string>();
-export function hasMissingModelPrices(): boolean { return missingModels.size > 0; }
+/** An agy effort suffix selects reasoning effort. Prefer a published variant rate if present. */
+function agyPricing(model: string): Pricing | undefined {
+  const exact = normalizeModelId(model);
+  const base = normalizeModelId(exact.replace(/-(?:minimal|low|medium|high|xhigh|max|thinking)$/, ''));
+  return PRICING_OVERRIDES[model] ?? PRICING_OVERRIDES[exact] ?? PRICING_OVERRIDES[base];
+}
+
+export const UNPRICED: Pricing = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+const missingAgyModels = new Set<string>();
+
+export function hasMissingModelPrices(): boolean { return missingModels.size > 0 || missingAgyModels.size > 0; }
 
 export function setPricingOverrides(map: Record<string, Pricing>): void {
-  const next: Record<string, Pricing> = {};
+  const next: Record<string, Pricing> = Object.create(null);
   for (const [k, v] of Object.entries(map)) next[k.toLowerCase()] = v;
   PRICING_OVERRIDES = next;
+  for (const model of missingAgyModels) {
+    if (agyPricing(model)) missingAgyModels.delete(model);
+  }
   for (const model of missingModels) {
     if (next[model] || next[normalizeModelId(model)]) missingModels.delete(model);
   }
@@ -299,6 +317,11 @@ function normalizeModelId(m: string): string {
  */
 export function pricingForModel(source: PetSourceId, model: string | null): Pricing {
   const m = (model ?? '').toLowerCase();
+  if (source === 'agy') {
+    const price = agyPricing(m);
+    if (!price && m) missingAgyModels.add(m);
+    return price ?? UNPRICED;
+  }
   const builtin = source === 'codex' ? DEFAULT_PRICING[OPENAI_BUILTINS[normalizeModelId(m)]] : undefined;
   if (m) {
     const hit = PRICING_OVERRIDES[m] ?? PRICING_OVERRIDES[normalizeModelId(m)];
@@ -345,6 +368,9 @@ export function costUSD(t: TokenTotals, p: Pricing): number {
 }
 
 export const COST_WARNING_LABELS = {
+  'pending-price': 'Usage is counted. The cost subtotal excludes requests awaiting a model price.',
+  'missing-thinking': 'Thinking tokens have a separate rate. The transcript only reports total output.',
+  'missing-usage': 'Some token counts were unavailable. Only recorded tokens are included.',
   'unknown-model': 'Model price unavailable; fallback estimate used.',
   'unknown-tier': 'Service tier not recorded; Standard estimate used.',
   'unsupported-tier': 'Service tier price unavailable; Standard estimate used.',
@@ -364,6 +390,8 @@ export function estimateUsageCost(source: PetSourceId, model: string | null, tot
   if (source === 'codex' && !PRICING_OVERRIDES[(model ?? '').toLowerCase()] && !PRICING_OVERRIDES[m] && !OPENAI_BUILTINS[m]) {
     warnings.push('unknown-model');
   }
+  if (billing.incompleteUsage) warnings.push('missing-usage');
+  if (source === 'agy' && p === UNPRICED) return { cost: 0, warnings: [...warnings, 'pending-price'] };
   let tier = billing.serviceTier?.toLowerCase();
   if (tier === 'fast') tier = 'priority';
   if (source === 'codex' && (!tier || tier === 'auto')) warnings.push('unknown-tier');
@@ -371,7 +399,7 @@ export function estimateUsageCost(source: PetSourceId, model: string | null, tot
   const tierPrice = tier ? p.tiers?.[tier] : undefined;
   let selected: Pricing = nonstandard && tierPrice ? tierPrice : p;
   if (nonstandard && !tierPrice) warnings.push('unsupported-tier');
-  if (source === 'codex' && p.cacheWrite > 0 && !billing.cacheWriteReported) warnings.push('missing-cache-write');
+  if ((source === 'codex' || source === 'agy') && p.cacheWrite > 0 && !billing.cacheWriteReported) warnings.push('missing-cache-write');
   const inputTokens = billing.inputTokens ?? totals.input + totals.cacheRead + totals.cacheWrite;
   if (nonstandard && p.longContext?.some(b => inputTokens > b.aboveInputTokens) &&
       !selected.longContext?.some(b => inputTokens > b.aboveInputTokens)) {
@@ -384,7 +412,18 @@ export function estimateUsageCost(source: PetSourceId, model: string | null, tot
   if (band && (['cacheRead', 'cacheWrite'] as const).some(k => totals[k] > 0 && selected[k] > 0 && band.rates[k] == null)) {
     warnings.push('missing-rate');
   }
-  return { cost: costUSD(totals, { ...selected, ...band?.rates }), warnings: [...new Set(warnings)] };
+  const rates = { ...selected, ...band?.rates };
+  let cost = costUSD(totals, rates);
+  // By default thinking is included in output. Only adjust when a distinct rate was published.
+  if (source === 'agy' && totals.output > 0) {
+    const reasoning = band?.rates.reasoningOutput ??
+      (band?.rates.output !== undefined && selected.reasoningOutput === selected.output ? rates.output : selected.reasoningOutput);
+    if (reasoning !== undefined && reasoning !== rates.output) {
+      if (billing.thinkingTokens === undefined) warnings.push('missing-thinking');
+      else cost += billing.thinkingTokens * (reasoning - rates.output) / 1e6;
+    }
+  }
+  return { cost, warnings: [...new Set(warnings)] };
 }
 
 export interface CostBreakdown {
@@ -417,7 +456,12 @@ export function costBreakdown(t: TokenTotals, p: Pricing): CostBreakdown {
 export type PetMood = 'eating' | 'happy' | 'idle' | 'sad';
 
 /** 用量来源:Claude Code 或 Codex(各自一只桌宠)。 */
-export type PetSourceId = 'claude' | 'codex';
+export const PET_SOURCE_LABELS = { claude: 'Claude', codex: 'Codex', agy: 'agy' } as const;
+export type PetSourceId = keyof typeof PET_SOURCE_LABELS;
+
+export function petSourceId(value: unknown): PetSourceId {
+  return typeof value === 'string' && Object.hasOwn(PET_SOURCE_LABELS, value) ? value as PetSourceId : 'claude';
+}
 
 /** 角色的「精灵行 → 状态/心情」映射(右键「动作设置」可改;按角色 id 持久化)。 */
 export interface CharacterMapping {
@@ -559,6 +603,10 @@ export interface UsageLedgerState {
   countFromMs?: number;
   /** 会话文件 → 已计入的字节偏移(增量摄取用)。 */
   cursors: Record<string, number>;
+  /** Rewritten agy transcripts can contain previously seen steps, even after a restart. */
+  agyTranscripts?: Record<string, { signature: string; steps: number[] }>;
+  /** Retain only the billing fields needed to price unresolved requests exactly once. */
+  pendingAgyCosts?: Record<string, { day: string; totals: TokenTotals; billing?: BillingContext }[]>;
   /** 自 pet 起的总计。 */
   allTime: TokenTotals;
   /** 按天分桶。 */
@@ -608,6 +656,7 @@ export interface PetUsageSnapshot {
   /** 最近一笔用量的模型(原始 id;渲染层用 modelLabel 美化;null = 暂未知)。 */
   lastModel: string | null;
   costWarnings?: CostWarning[];
+  allTimePricePending?: boolean;
 }
 
 export function emptyLedger(startDate: string): UsageLedgerState {

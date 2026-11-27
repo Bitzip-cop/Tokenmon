@@ -79,6 +79,6 @@ export const BUNDLED_SPRITES: Record<string, string> = { clawd: clawdSheet, chis
 export const CLAWD: PetConfig = makeConfig('Clawd', clawdSheet);
 
 /** 各来源默认形象。 */
-export const DEFAULT_CHARACTER: Record<PetSourceId, string> = { claude: 'clawd', codex: 'chispa' };
+export const DEFAULT_CHARACTER: Record<PetSourceId, string> = { claude: 'clawd', codex: 'chispa', agy: 'chispa' };
 /** 形象下方标注的 agent 名(按来源,不随形象变)。 */
-export const SOURCE_LABEL: Record<PetSourceId, string> = { claude: 'Claude', codex: 'Codex' };
+export { PET_SOURCE_LABELS as SOURCE_LABEL } from '@shared/pet-usage';

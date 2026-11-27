@@ -7,7 +7,7 @@ import { PET_SOURCES } from '../pet/sources';
 import { readCharacterSprite } from '../pet/characters';
 import { createTuneWindow, petOverlayControl } from '../window';
 import type { AppStateRepository } from '../db/repositories/app-state-repository';
-import type { PetSourceId, CharacterMapping } from '@shared/pet-usage';
+import { petSourceId, type PetSourceId, type CharacterMapping } from '@shared/pet-usage';
 
 export interface IpcHandlerDeps {
   appStateRepo: AppStateRepository;
@@ -53,7 +53,7 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
   };
 
   handle('pet:watch', (payload, event) => {
-    const id: PetSourceId = payload.source === 'codex' ? 'codex' : 'claude';
+    const id: PetSourceId = petSourceId(payload.source);
     const svc = svcOf(id);
     svc.subs.add(event.sender.id);
     event.sender.once('destroyed', () => {

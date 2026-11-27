@@ -18,6 +18,10 @@ const SOURCE_NOTE: Record<PetSourceId, { text: string; title: string }> = {
     text: 'Local Claude Code sessions only',
     title: 'Counts session logs under ~/.claude/projects (CLI & desktop-app Code). Chat in the Claude app / claude.ai never lands locally, so it cannot be counted.'
   },
+  agy: {
+    text: 'Local Antigravity CLI sessions',
+    title: 'Recorded steps in the local agy transcript. Costs use public API token rates.'
+  },
   codex: {
     text: 'Local Codex CLI sessions only',
     title: 'Counts session logs under ~/.codex/sessions. ChatGPT app / web usage never lands locally, so it cannot be counted.'
@@ -26,6 +30,10 @@ const SOURCE_NOTE: Record<PetSourceId, { text: string; title: string }> = {
 
 function fmtCost(n: number): string {
   return '$' + (n < 1 ? n.toFixed(3) : n.toFixed(2));
+}
+function fmtEstimate(usd: number, pending = false): string {
+  if (!pending) return '≈' + fmtCost(usd);
+  return usd > 0 ? fmtCost(usd) + ' + pending' : 'Price pending';
 }
 function fmtTokens(n: number): string {
   if (n >= 1e9) return (n / 1e9).toFixed(2) + 'B';
@@ -229,6 +237,7 @@ export function PetOverlay({ scale = 0.55, source = 'claude' }: { scale?: number
   const panelH = moreRef.current?.offsetHeight ?? 0;
   const panelDir = room.below >= panelH + 8 || room.below >= room.above ? 'down' : 'up';
   const open = hover && !dragging;
+  const todayPending = usage?.costWarnings?.includes('pending-price');
 
   return (
     <div
@@ -251,7 +260,7 @@ export function PetOverlay({ scale = 0.55, source = 'claude' }: { scale?: number
             <MoodIcon mood={usage.mood} />
             {usage.showCost && (
               <span title="API token estimate including cache reads and writes; not a subscription bill. Hover for details.">
-                🍽 ≈{fmtCost(usage.todayCostUSD)}
+                🍽 {fmtEstimate(usage.todayCostUSD, todayPending)}
               </span>
             )}
           </div>
@@ -278,7 +287,13 @@ export function PetOverlay({ scale = 0.55, source = 'claude' }: { scale?: number
             {usage.showCost && (
               <div className="petoverlay__moreRow">
                 <span>≈ Cost</span>
-                <span>{fmtCost(usage.todayCostUSD)}</span>
+                <span>{todayPending ? fmtEstimate(usage.todayCostUSD, true) : fmtCost(usage.todayCostUSD)}</span>
+              </div>
+            )}
+            {source === 'agy' && (
+              <div className="petoverlay__moreRow" title={`Since ${usage.petStartDate} · Input ${usage.allTime.input} · Output ${usage.allTime.output} · Cache read ${usage.allTime.cacheRead} · Cache write ${usage.allTime.cacheWrite}`}>
+                <span>All time</span>
+                <span>{fmtTokens(Object.values(usage.allTime).reduce((sum, n) => sum + n, 0))} tok · {fmtEstimate(usage.allTimeCostUSD, usage.allTimePricePending)}</span>
               </div>
             )}
             {usage.quota && (

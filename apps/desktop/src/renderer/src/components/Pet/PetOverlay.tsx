@@ -1,6 +1,6 @@
 // 桌面悬浮宠物(独立置顶窗 #pet-overlay)。透明背景;只有看得见的部分接鼠标(其余穿透),按住宠物可拖动。
 // 跟随真实 Claude Code 活动 + 心情(按最近产出);底部一条极简 HUD(心情 + 今日产出成本)。
-import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { PetSprite } from './PetSprite';
 import { inRect, inUnion, spriteHit } from './hit-test';
 import { petPanelSpace } from '@shared/constants';
@@ -188,9 +188,6 @@ export function PetOverlay({ scale = 0.55, source = 'claude' }: { scale?: number
     return () => ro.disconnect();
   }, []);
 
-  // 面板朝哪边展开:下方放得下就朝下,否则朝空间大的一边(贴屏幕底边时朝上)。
-  const panelH = moreRef.current?.offsetHeight ?? 0;
-  const panelDir = room.below >= panelH + 8 || room.below >= room.above ? 'down' : 'up';
   const open = hover && !dragging;
   const todayPending = usage?.costWarnings?.includes('pending-price');
   const todayTokens = usage ? Object.values(usage.today).reduce((sum, n) => sum + n, 0) : 0;
@@ -198,6 +195,31 @@ export function PetOverlay({ scale = 0.55, source = 'claude' }: { scale?: number
   const allTimeTokens = usage ? Object.values(usage.allTime).reduce((sum, n) => sum + n, 0) : 0;
   const groups = source === 'agy' ? agyQuotaGroups(usage?.agyQuota) : codexQuotaGroups(usage?.quota ?? null);
   const showAllTime = source === 'agy' && allTimeTokens > 0;
+  const showPanel = hasToday || showAllTime || groups.length > 0;
+
+  useLayoutEffect(() => {
+    const panel = moreRef.current;
+    const body = bodyRef.current;
+    if (!panel || !body) return;
+    const placePanel = (): void => {
+      const rect = body.getBoundingClientRect();
+      const above = Math.max(0, Math.min(room.above, rect.top));
+      const below = Math.max(0, Math.min(room.below, window.innerHeight - rect.bottom));
+      // Only the intersection of the native overlay and the display's work area is visible.
+      panel.style.maxHeight = `${above + rect.height + below}px`;
+      const height = panel.getBoundingClientRect().height;
+      const gap = 4;
+      const down = below >= height + gap || below >= above;
+      const top = down ? rect.height + Math.min(gap, below - height) : -Math.min(above, height + gap);
+      panel.style.top = `${top}px`;
+    };
+    placePanel();
+    const observer = new ResizeObserver(placePanel);
+    observer.observe(body);
+    observer.observe(panel);
+    return () => observer.disconnect();
+  }, [showPanel, room.above, room.below]);
+
   const cacheParts: string[] = [];
   if (usage?.today.cacheWrite) cacheParts.push('w ' + fmtTokens(usage.today.cacheWrite));
   if (usage?.today.cacheRead) cacheParts.push('r ' + fmtTokens(usage.today.cacheRead));
@@ -228,8 +250,8 @@ export function PetOverlay({ scale = 0.55, source = 'claude' }: { scale?: number
             )}
           </div>
         )}
-        {usage && (hasToday || showAllTime || groups.length > 0) && (
-          <div className={`petoverlay__more petoverlay__more--${panelDir}${open ? ' is-open' : ''}`} ref={moreRef}>
+        {usage && showPanel && (
+          <div className={`petoverlay__more${open ? ' is-open' : ''}`} ref={moreRef}>
             {hasToday && (
               <>
                 <div className="petoverlay__moreHead">Today</div>
@@ -251,9 +273,12 @@ export function PetOverlay({ scale = 0.55, source = 'claude' }: { scale?: number
               </>
             )}
             {showAllTime && (
-              <div className="petoverlay__moreRow" title={`Since ${usage.petStartDate} · Input ${usage.allTime.input} · Output ${usage.allTime.output} · Cache read ${usage.allTime.cacheRead} · Cache write ${usage.allTime.cacheWrite}`}>
+              <div className="petoverlay__moreRow petoverlay__moreRow--total" title={`Since ${usage.petStartDate} · Input ${usage.allTime.input} · Output ${usage.allTime.output} · Cache read ${usage.allTime.cacheRead} · Cache write ${usage.allTime.cacheWrite}`}>
                 <span>All time</span>
-                <span>{fmtTokens(allTimeTokens)} tok{usage.showCost && !usage.allTimePricePending && ` · ≈${fmtCost(usage.allTimeCostUSD)}`}</span>
+                <span className="petoverlay__totalValues">
+                  <span>{fmtTokens(allTimeTokens)} tok</span>
+                  {usage.showCost && !usage.allTimePricePending && <span>{` · ≈${fmtCost(usage.allTimeCostUSD)}`}</span>}
+                </span>
               </div>
             )}
             <QuotaDetails groups={groups} agy={usage.agyQuota} />

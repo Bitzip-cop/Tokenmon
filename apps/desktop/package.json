@@ -15,6 +15,7 @@
     "typecheck": "pnpm typecheck:node && pnpm typecheck:web",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:pet-panel": "electron-vite build && electron tests/pet-panel.cjs",
     "dist": "electron-vite build && electron-builder"
   },
   "dependencies": {

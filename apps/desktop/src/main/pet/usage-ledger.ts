@@ -27,6 +27,7 @@ import {
 } from '@shared/pet-usage';
 import { PET_SOURCES, type PetSource } from './sources';
 import { AgyQuotaMonitor } from './agy-quota';
+import { recoverAgyModels } from './agy-model';
 import { readAgyTranscript } from './agy';
 import { createLogger } from '../logging/logger';
 
@@ -150,6 +151,7 @@ export class UsageLedger {
   private readonly root: string;
   /** 首次基线后待补「当天 0 点以来」的用量(构造时就摄取掉,不算作刚喂食)。 */
   private backfillPending = false;
+  private nextAgyModelCheck = 0;
 
   constructor(
     private readonly store: KVStore,
@@ -259,6 +261,18 @@ export class UsageLedger {
   private settleAgyCosts(): void {
     const pending = this.state.pendingAgyCosts;
     if (!pending) return;
+    const unnamed = pending[':'];
+    if (unnamed?.length && this.now() >= this.nextAgyModelCheck) {
+      this.nextAgyModelCheck = this.now() + 60_000;
+      const models = recoverAgyModels(unnamed, this.state.agyTranscripts);
+      pending[':'] = unnamed.filter(request => {
+        const model = models.get(request);
+        if (!model) return true;
+        (pending[':' + model] ??= []).push(request);
+        return false;
+      });
+      if (!pending[':'].length) delete pending[':'];
+    }
     for (const [key, requests] of Object.entries(pending)) {
       const model = key.slice(1); // Keys have a prefix so arbitrary model IDs are safe object keys.
       if (!model || pricingForModel('agy', model) === UNPRICED) continue;
@@ -320,7 +334,6 @@ export class UsageLedger {
     const fileServiceTiers = (this.state.fileServiceTiers ??= {});
     const countFrom = this.state.countFromMs;
     const isAgy = this.source.id === 'agy';
-    if (isAgy) this.settleAgyCosts();
     for (const f of this.source.listFiles(this.root)) {
       for (const u of this.readNewEvents(f)) {
         if (u.kind === 'model') {
@@ -340,7 +353,8 @@ export class UsageLedger {
         applyUsage(this.state, u.totals, day, u.ts, estimate.cost);
         if (estimate.warnings.includes('pending-price')) {
           const pending = (this.state.pendingAgyCosts ??= {});
-          (pending[':' + (eff ?? '')] ??= []).push({ day, totals: u.totals, billing });
+          const origin = !eff && u.id !== null ? { file: f, step: Number(u.id) } : undefined;
+          (pending[':' + (eff ?? '')] ??= []).push({ day, totals: u.totals, billing, origin });
         } else if (Object.values(u.totals).some(n => n > 0)) {
           this.recordWarnings(day, estimate.warnings);
         }
@@ -357,6 +371,7 @@ export class UsageLedger {
         }
       }
     }
+    if (isAgy) this.settleAgyCosts();
     this.state.countedIds = Array.from(seen).slice(-3000); // 限长:只留最近 3000 个去重键
     this.store.set(this.source.ledgerKey, JSON.stringify(this.state));
     return newOutput;

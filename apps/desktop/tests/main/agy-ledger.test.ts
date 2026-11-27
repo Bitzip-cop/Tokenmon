@@ -3,6 +3,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { listAgyTranscripts, parseAgyUsage } from '../../src/main/pet/agy';
+import { matchedUsageModel, recoverAgyModels } from '../../src/main/pet/agy-model';
 import { PricingUpdater, toOverrides } from '../../src/main/pet/pricing-updater';
 import { PET_SOURCES } from '../../src/main/pet/sources';
 import { UsageLedger } from '../../src/main/pet/usage-ledger';
@@ -130,6 +131,55 @@ describe('agy local ledger', () => {
       expect(ledger.snapshot().allTimeCostUSD).toBeCloseTo(2 * cost + 80 / 1e6, 12);
       expect(ledger.ingest()).toBe(0);
     } finally { updater.stop(); }
+  });
+
+  it('checks the model-usage field and all four counters before using a database model ID', () => {
+    // model_usage { model: 1427, input: 20, output: 8, cache_write: 0, cache_read: 80 }
+    const message = Buffer.from([74, 9, 8, 147, 11, 16, 20, 24, 8, 40, 80]);
+    expect(matchedUsageModel(message, totals)).toBe(1427);
+    for (const field of ['input', 'output', 'cacheRead', 'cacheWrite'] as const) {
+      expect(matchedUsageModel(message, { ...totals, [field]: totals[field] + 1 })).toBeNull();
+    }
+    expect(matchedUsageModel(message.subarray(0, -1), totals)).toBeNull();
+    expect(matchedUsageModel(Buffer.from([66, ...message.subarray(1)]), totals)).toBeNull();
+  });
+
+  it('combines different model rates and settles a late model name once on the original day', () => {
+    const { root, file, store } = fixture();
+    setPricingOverrides(toOverrides({ ...prices, 'gemini/other': { ...entry, mode: 'chat', output_cost_per_token: 20e-6 } }));
+    writeFileSync(file, line(1) + line(2, { model: null }));
+    let clock = now;
+    const open = () => new UsageLedger(store, () => clock, root, PET_SOURCES.agy);
+    const ledger = open();
+    expect(ledger.snapshot()).toMatchObject({ today: { output: 16 }, allTimePricePending: true });
+    const raw = JSON.parse(store.get(PET_SOURCES.agy.ledgerKey)!);
+    expect(raw.pendingAgyCosts[':'][0].origin).toEqual({ file, step: 2 });
+    writeFileSync(file, line(1) + line(2, { model: 'other' }));
+    clock += day;
+    expect(ledger.ingest()).toBe(0);
+    const expected = 2 * cost + totals.output * 10e-6;
+    expect(ledger.snapshot().allTimeCostUSD).toBeCloseTo(expected, 12);
+    expect(ledger.snapshot()).toMatchObject({ todayCostUSD: 0, allTime: { output: 16 }, allTimePricePending: false });
+    expect(Object.values(JSON.parse(store.get(PET_SOURCES.agy.ledgerKey)!).byDayCost)).toEqual([expect.closeTo(expected, 12)]);
+    const reopened = open();
+    expect(reopened.ingest()).toBe(0);
+    expect(reopened.snapshot()).toEqual(ledger.snapshot());
+  });
+
+  it('recovers a legacy entry only when all tracked sessions account for a unique priceable match', () => {
+    const { file, other } = fixture();
+    const request = { day: '2025-05-12', totals };
+    const state = { signature: '', steps: [1] };
+    const sources = { [file]: state, [other]: state };
+    const lookup = () => new Map([[1, model]]);
+    writeFileSync(file, line(1, { model: null }));
+    expect(recoverAgyModels([request], sources, lookup).size).toBe(0);
+    writeFileSync(other, line(1, { model: 'another-family' }));
+    expect(recoverAgyModels([request], sources, lookup).size).toBe(0);
+    writeFileSync(other, line(1, { input_tokens: totals.input + 1 }));
+    expect(recoverAgyModels([request], sources, lookup).get(request)).toBe(model);
+    writeFileSync(file, line(1));
+    expect(recoverAgyModels([request], sources, () => new Map()).get(request)).toBe(model);
   });
 
   it('loads a new Google model family, sparse context bands and a published reasoning rate', () => {

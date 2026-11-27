@@ -368,7 +368,7 @@ export function costUSD(t: TokenTotals, p: Pricing): number {
 }
 
 export const COST_WARNING_LABELS = {
-  'pending-price': 'Usage is counted. The cost subtotal excludes requests awaiting a model price.',
+  'pending-price': 'The token total includes every model. The cost estimate appears once every request has a known price.',
   'missing-thinking': 'Thinking tokens have a separate rate. The transcript only reports total output.',
   'missing-usage': 'Some token counts were unavailable. Only recorded tokens are included.',
   'unknown-model': 'Model price unavailable; fallback estimate used.',
@@ -595,6 +595,12 @@ export class EatingTracker {
 
 // ---- 累积账本(今日 + 历史,自 pet 起算)----
 
+export interface PendingAgyCost {
+  day: string;
+  totals: TokenTotals;
+  billing?: BillingContext;
+  origin?: { file: string; step: number };
+}
 export interface UsageLedgerState {
   /** 首次使用 pet 的基线日期(YYYY-MM-DD)。 */
   petStartDate: string;
@@ -606,7 +612,7 @@ export interface UsageLedgerState {
   /** Rewritten agy transcripts can contain previously seen steps, even after a restart. */
   agyTranscripts?: Record<string, { signature: string; steps: number[] }>;
   /** Retain only the billing fields needed to price unresolved requests exactly once. */
-  pendingAgyCosts?: Record<string, { day: string; totals: TokenTotals; billing?: BillingContext }[]>;
+  pendingAgyCosts?: Record<string, PendingAgyCost[]>;
   /** 自 pet 起的总计。 */
   allTime: TokenTotals;
   /** 按天分桶。 */

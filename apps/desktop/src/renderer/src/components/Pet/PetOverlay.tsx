@@ -33,10 +33,6 @@ const SOURCE_NOTE: Record<PetSourceId, { text: string; title: string }> = {
 function fmtCost(n: number): string {
   return '$' + (n < 1 ? n.toFixed(3) : n.toFixed(2));
 }
-function fmtEstimate(usd: number, pending = false): string {
-  if (!pending) return '≈' + fmtCost(usd);
-  return usd > 0 ? fmtCost(usd) + ' + pending' : 'Price pending';
-}
 function fmtTokens(n: number): string {
   if (n >= 1e9) return (n / 1e9).toFixed(2) + 'B';
   if (n >= 1e6) return (n / 1e6).toFixed(2) + 'M';
@@ -197,7 +193,8 @@ export function PetOverlay({ scale = 0.55, source = 'claude' }: { scale?: number
   const panelDir = room.below >= panelH + 8 || room.below >= room.above ? 'down' : 'up';
   const open = hover && !dragging;
   const todayPending = usage?.costWarnings?.includes('pending-price');
-  const hasToday = !!usage && Object.values(usage.today).some(n => n > 0);
+  const todayTokens = usage ? Object.values(usage.today).reduce((sum, n) => sum + n, 0) : 0;
+  const hasToday = todayTokens > 0;
   const allTimeTokens = usage ? Object.values(usage.allTime).reduce((sum, n) => sum + n, 0) : 0;
   const groups = source === 'agy' ? agyQuotaGroups(usage?.agyQuota) : codexQuotaGroups(usage?.quota ?? null);
   const showAllTime = source === 'agy' && allTimeTokens > 0;
@@ -225,8 +222,8 @@ export function PetOverlay({ scale = 0.55, source = 'claude' }: { scale?: number
           <div className="petoverlay__hud" ref={hudRef}>
             <MoodIcon mood={usage.mood} />
             {hasToday && usage.showCost && (
-              <span title="API token estimate including cache reads and writes; not a subscription bill. Hover for details.">
-                🍽 {fmtEstimate(usage.todayCostUSD, todayPending)}
+              <span title={todayPending ? COST_WARNING_LABELS['pending-price'] : "Estimated API cost across all models, including cache reads and writes."}>
+                🍽 {todayPending ? `${fmtTokens(todayTokens)} tok` : `≈${fmtCost(usage.todayCostUSD)}`}
               </span>
             )}
           </div>
@@ -245,10 +242,10 @@ export function PetOverlay({ scale = 0.55, source = 'claude' }: { scale?: number
                 {cacheParts.length > 0 && (
                   <div className="petoverlay__moreRow"><span>⟳ Cache</span><span>{cacheParts.join(' · ')}</span></div>
                 )}
-                {usage.showCost && (
+                {usage.showCost && !todayPending && (
                   <div className="petoverlay__moreRow">
                     <span>≈ Cost</span>
-                    <span>{todayPending ? fmtEstimate(usage.todayCostUSD, true) : fmtCost(usage.todayCostUSD)}</span>
+                    <span>{fmtCost(usage.todayCostUSD)}</span>
                   </div>
                 )}
               </>
@@ -256,14 +253,14 @@ export function PetOverlay({ scale = 0.55, source = 'claude' }: { scale?: number
             {showAllTime && (
               <div className="petoverlay__moreRow" title={`Since ${usage.petStartDate} · Input ${usage.allTime.input} · Output ${usage.allTime.output} · Cache read ${usage.allTime.cacheRead} · Cache write ${usage.allTime.cacheWrite}`}>
                 <span>All time</span>
-                <span>{fmtTokens(allTimeTokens)} tok · {fmtEstimate(usage.allTimeCostUSD, usage.allTimePricePending)}</span>
+                <span>{fmtTokens(allTimeTokens)} tok{usage.showCost && !usage.allTimePricePending && ` · ≈${fmtCost(usage.allTimeCostUSD)}`}</span>
               </div>
             )}
             <QuotaDetails groups={groups} agy={usage.agyQuota} />
             {hasToday && usage.showCost && (
               <div className="petoverlay__moreNote" title={(usage.costWarnings ?? []).map(w => COST_WARNING_LABELS[w]).join(' ')}>
-                API token estimate · includes cache
-                {(usage.costWarnings?.length ?? 0) > 0 && <span> · ⚠ assumptions</span>}
+                {todayPending ? 'Token total · price unavailable' : 'API token estimate · includes cache'}
+                {!todayPending && (usage.costWarnings?.length ?? 0) > 0 && <span> · ⚠ assumptions</span>}
               </div>
             )}
             <div className="petoverlay__moreNote" title={SOURCE_NOTE[source].title}>

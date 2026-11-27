@@ -62,7 +62,7 @@ agy reads completed steps from `brain/<conversation>/.system_generated/logs/tran
 
 While its pet is open, Tokenmon runs agy's built-in `agy --output-format json --print /usage` every five minutes and at reported reset times. The query uses the signed-in CLI account with zero model turns. Quota and reset rows show the values reported for each model group. Hover over a quota row for the last update time. A failed refresh shows the cached report time and retries after one minute.
 
-The agy model label comes from each step. An exact API price takes precedence over the base model price for an effort variant such as `-high`. A request without a matching public price contributes tokens immediately and shows a pending cost. When a price becomes available, its cost is added once to the original day. Already priced requests retain their recorded cost.
+agy sums usage across models. Each request uses its exact API rate when available, then the base model rate for an effort variant such as `-high`. For a step without a model name, Tokenmon checks its token counts and model ID against the local conversation database and matches the ID to named steps in that conversation. Each period shows one cost estimate when all requests are priced. Otherwise it shows total tokens. Recovered costs are added once to the original day.
 
 LiteLLM's public price table refreshes automatically every 24 hours; unknown Codex or agy models prompt an earlier check (within a minute, throttled to once per hour). Failures retain cached/builtin prices and retry hourly. Model additions and price/band changes using the supported schema need no app update; new billing rules or log fields require a code update. There is no guarantee that community data is immediately current or complete.
 

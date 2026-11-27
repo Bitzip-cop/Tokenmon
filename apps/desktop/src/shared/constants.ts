@@ -37,4 +37,6 @@ export const SCHEMA_VERSION = 4;
  * hover 时「今日用量」面板按屏幕剩余空间朝下或朝上展开到这段里;平时透明且鼠标穿透。
  * 需容下最满的面板(Today + Cost/Quota + 双窗口 Reset + 底注 ≈ 165px)。
  */
-export const PET_PANEL_SPACE = 170;
+export function petPanelSpace(source: string): number {
+  return source === 'agy' ? 326 : 170;
+}

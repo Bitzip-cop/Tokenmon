@@ -26,6 +26,7 @@ import {
   type CostWarning
 } from '@shared/pet-usage';
 import { PET_SOURCES, type PetSource } from './sources';
+import { AgyQuotaMonitor } from './agy-quota';
 import { readAgyTranscript } from './agy';
 import { createLogger } from '../logging/logger';
 
@@ -394,6 +395,7 @@ export class UsageLedger {
 
 /** 串起账本摄取 + 心情(按最近产出)+ 定时推送 pet:usage。每个源一个实例。 */
 export class PetUsageService {
+  private readonly agyQuota: AgyQuotaMonitor | null;
   private readonly ledger: UsageLedger;
   private readonly eating = new EatingTracker();
   private readonly thresholds: MoodThresholds;
@@ -407,6 +409,7 @@ export class PetUsageService {
     thresholds?: Partial<MoodThresholds>
   ) {
     this.ledger = new UsageLedger(store, now, undefined, source);
+    this.agyQuota = source.id === 'agy' ? new AgyQuotaMonitor(store, undefined, now) : null;
     // 心情阈值可经环境变量调:TOKENMON_MOOD_HAPPY_MIN(分钟)/ TOKENMON_MOOD_SAD_HOURS(小时)。
     const happyMin = Number(process.env.TOKENMON_MOOD_HAPPY_MIN);
     const sadHours = Number(process.env.TOKENMON_MOOD_SAD_HOURS);
@@ -424,12 +427,14 @@ export class PetUsageService {
     this.tick();
   }
   stop(): void {
+    this.agyQuota?.stop();
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
   }
 
   private tick(): void {
     try {
+      void this.agyQuota?.refreshIfDue();
       const newOutput = this.ledger.ingest();
       const now = this.now();
       if (newOutput > 0) this.eating.fed(now);
@@ -448,6 +453,7 @@ export class PetUsageService {
         petStartDate,
         source: this.source.id,
         quota: lastQuota,
+        agyQuota: this.agyQuota?.snapshot(),
         showCost: this.source.pricing != null,
         lastModel,
         costWarnings,

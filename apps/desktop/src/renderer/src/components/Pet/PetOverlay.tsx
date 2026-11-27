@@ -3,7 +3,8 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { PetSprite } from './PetSprite';
 import { inRect, inUnion, spriteHit } from './hit-test';
-import { PET_PANEL_SPACE } from '@shared/constants';
+import { petPanelSpace } from '@shared/constants';
+import { AgyQuota } from './AgyQuota';
 import { MoodIcon } from './MoodIcon';
 import { COST_WARNING_LABELS, modelLabel, quotaWindowLabel, quotaWindows } from '@shared/pet-usage';
 import { makeConfig, BUNDLED_SPRITES, DEFAULT_CHARACTER, SOURCE_LABEL } from './pets';
@@ -246,7 +247,7 @@ export function PetOverlay({ scale = 0.55, source = 'claude' }: { scale?: number
       onPointerUp={(e) => endDrag(e.clientX, e.clientY)}
       onPointerCancel={() => endDrag()}
     >
-      <div className="petoverlay__body" ref={bodyRef} style={{ top: PET_PANEL_SPACE }}>
+      <div className="petoverlay__body" ref={bodyRef} style={{ top: petPanelSpace(source) }}>
         <div className="petoverlay__pet" ref={petRef}>
           <PetSprite config={config} state={state} mood={usage?.mood} scale={scale} />
         </div>
@@ -296,6 +297,7 @@ export function PetOverlay({ scale = 0.55, source = 'claude' }: { scale?: number
                 <span>{fmtTokens(Object.values(usage.allTime).reduce((sum, n) => sum + n, 0))} tok · {fmtEstimate(usage.allTimeCostUSD, usage.allTimePricePending)}</span>
               </div>
             )}
+            {source === 'agy' && <AgyQuota view={usage.agyQuota} />}
             {usage.quota && (
               <div className="petoverlay__moreRow">
                 <span>⏳ Quota</span>

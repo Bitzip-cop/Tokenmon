@@ -637,6 +637,28 @@ export interface UsageLedgerState {
   subagentsWorkflowsBaselined?: boolean;
 }
 
+export interface AgyQuotaBucket {
+  id: string;
+  name: string;
+  window: string;
+  remaining_fraction: number | null;
+  remaining_amount: number | null;
+  reset_time: string | null;
+  disabled: boolean;
+}
+export interface AgyQuotaGroup {
+  name: string;
+  buckets: AgyQuotaBucket[];
+}
+export interface AgyQuotaSnapshot {
+  checkedAt: number;
+  groups: AgyQuotaGroup[];
+}
+export interface AgyQuotaView {
+  status: 'loading' | 'ready' | 'unavailable';
+  lastReport: AgyQuotaSnapshot | null;
+}
+
 /** 推给渲染层的消耗快照(账本数字 + 实时心情)。 */
 export interface PetUsageSnapshot {
   today: TokenTotals;
@@ -651,6 +673,7 @@ export interface PetUsageSnapshot {
   source: PetSourceId;
   /** 真实额度(仅 Codex 有;Claude 为 null)。 */
   quota: PetQuota | null;
+  agyQuota?: AgyQuotaView;
   /** 是否展示美元成本(该源有单价才 true;Codex 单价未定 → false,改看 token/额度)。 */
   showCost: boolean;
   /** 最近一笔用量的模型(原始 id;渲染层用 modelLabel 美化;null = 暂未知)。 */

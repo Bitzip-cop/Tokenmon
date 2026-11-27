@@ -2,7 +2,7 @@
 import { app, BrowserWindow, screen, Menu, clipboard, dialog, type Rectangle } from 'electron';
 import { join } from 'node:path';
 import { PET_SOURCE_LABELS, type PetSourceId } from '@shared/pet-usage';
-import { PET_PANEL_SPACE } from '@shared/constants';
+import { petPanelSpace } from '@shared/constants';
 import { listCharacters, parsePetId, importCharacter } from './pet/characters';
 import { bodyRectOnScreen, clampPetWindow, roomAroundBody, type BodySpan } from './pet/placement';
 
@@ -61,7 +61,6 @@ const OVERLAY_W = Math.max(Math.round(FRAME_W * PET_SCALE) + 28, 212); // 精灵
 const BODY_H_EST = Math.round(FRAME_H * PET_SCALE) + 42;
 /** 窗口 = 上方面板区 + 身体 + 下方面板区,**固定**不 resize(macOS 上 transparent 窗口 resize 会丢透明、露白底)。
  *  面板区平时透明且穿透;hover 时面板按屏幕剩余空间朝下或朝上展开 → 宠物可以贴屏幕底边放。 */
-const OVERLAY_H = PET_PANEL_SPACE * 2 + BODY_H_EST;
 const OVERLAY_GAP = 12; // 多只宠物并排时的间距
 const DRAG_TICK_MS = 8; // 自绘拖动时读光标的间隔(~120Hz,ProMotion 屏上也跟手)
 
@@ -78,9 +77,11 @@ export function petOverlayControl(webContentsId: number): PetOverlayControl | un
 }
 
 export function createPetOverlay(source: PetSourceId = 'claude', index = 0): BrowserWindow {
+  const panelSpace = petPanelSpace(source);
+  const overlayHeight = panelSpace * 2 + BODY_H_EST;
   const win = new BrowserWindow({
     width: OVERLAY_W,
-    height: OVERLAY_H, // 固定为「上下面板区 + 身体」高度,从不 resize(避免 macOS 透明窗 resize 丢透明)
+    height: overlayHeight, // 固定为「上下面板区 + 身体」高度,从不 resize(避免 macOS 透明窗 resize 丢透明)
     show: false,
     frame: false,
     transparent: true,
@@ -131,7 +132,7 @@ export function createPetOverlay(source: PetSourceId = 'claude', index = 0): Bro
   });
 
   // 身体在窗口内的纵向范围:先用估计值,渲染层量到真实值后(pet:body)覆盖。
-  let body: BodySpan = { top: PET_PANEL_SPACE, bottom: PET_PANEL_SPACE + BODY_H_EST };
+  let body: BodySpan = { top: panelSpace, bottom: panelSpace + BODY_H_EST };
   const workAreaAt = (x: number, y: number): Rectangle =>
     screen.getDisplayMatching(bodyRectOnScreen(x, y, OVERLAY_W, body)).workArea;
   /** 把窗口挪到 (x, y),按身体所在显示器的工作区夹紧(只要身体在屏内,面板区可悬出屏外)。 */
@@ -205,7 +206,7 @@ export function createPetOverlay(source: PetSourceId = 'claude', index = 0): Bro
     dragStart,
     dragEnd,
     setBody: (top, bottom) => {
-      if (!(Number.isFinite(top) && Number.isFinite(bottom) && top >= 0 && bottom > top && bottom <= OVERLAY_H)) return;
+      if (!(Number.isFinite(top) && Number.isFinite(bottom) && top >= 0 && bottom > top && bottom <= overlayHeight)) return;
       body = { top, bottom };
       replace();
     }

@@ -304,6 +304,38 @@
   font-size: 10.5px;
   line-height: 1.5;
 }
+.agyquota {
+  margin: 4px 0;
+  padding-top: 3px;
+  border-top: 1px solid rgba(255, 255, 255, .16);
+  font-variant-numeric: tabular-nums;
+}
+.agyquota__header {
+  display: flex;
+  justify-content: space-between;
+  opacity: .8;
+}
+.agyquota__groups {
+  max-height: 104px;
+  overflow-y: auto;
+}
+.agyquota__group {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #9fd2ff;
+}
+.agyquota__bucket {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 5px;
+}
+.agyquota__bucket > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agyquota__bucket time { text-align: right; }
 .petoverlay__moreHead {
   font-weight: 600;
   opacity: 0.65;

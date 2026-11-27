@@ -15,7 +15,7 @@ Tokenmon sits on your desktop and turns your local **Claude Code**, **Codex** an
 - 🍽 **Live feeding** — tails your local session logs; new output tokens trigger the eating animation within seconds.
 - 😄 **Moods** — eating → happy (recent output) → bored (idle a while) → sad (no output for 2 days). Thresholds configurable.
 - 💰 **API token cost estimate** — per-request model prices including cache reads/writes, context-length bands and recorded service tiers. Missing metadata or prices are marked as estimates.
-- ⏳ **Real quota** (Codex) — available rate-limit windows read straight from session logs, shown on hover.
+- ⏳ **Account quota** — hover to see Codex rate-limit windows or agy’s remaining quota and local reset times for each model group.
 - 🎭 **Characters** — Clawd & Chispa bundled; import any [codex-pets](https://www.npmjs.com/package/codex-pets) character via right-click → *Import from Clipboard*; remap animation rows per character via *Action Mapping*.
 - 🔒 **Local-first** — your usage data never leaves your machine. No telemetry, no accounts, no server. Network requests fetch public model prices automatically and character sprites when requested.
 - ⚙️ **Zero config** — auto-detects which tools you have (`~/.claude`, `~/.codex`, `~/.gemini/antigravity-cli`) and shows one pet per tool.
@@ -59,6 +59,8 @@ All optional, via environment variables:
 Cost = `(input × in + output × out + cache_write × cw + cache_read × cr) / 1,000,000`, using disjoint input categories and the rate for each request. Codex ordinary input is `input_tokens - cached_input_tokens - cache_write_input_tokens`.
 
 agy reads completed steps from `brain/<conversation>/.system_generated/logs/transcript.jsonl`. Each step records ordinary input separately from cache reads. Output includes thinking. The hover panel shows today's usage and totals since the first tracked day.
+
+While its pet is open, Tokenmon runs agy's built-in `agy --output-format json --print /usage` every five minutes and at reported reset times. The query uses the signed-in CLI account with zero model turns. The panel shows when the last successful report arrived, retries unavailable reports after one minute and displays a dash for unscheduled resets.
 
 The agy model label comes from each step. An exact API price takes precedence over the base model price for an effort variant such as `-high`. A request without a matching public price contributes tokens immediately and shows a pending cost. When a price becomes available, its cost is added once to the original day. Already priced requests retain their recorded cost.
 

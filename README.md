@@ -60,7 +60,7 @@ Cost = `(input × in + output × out + cache_write × cw + cache_read × cr) / 1
 
 agy reads completed steps from `brain/<conversation>/.system_generated/logs/transcript.jsonl`. Each step records ordinary input separately from cache reads. Output includes thinking. The hover panel shows today's usage and totals since the first tracked day.
 
-While its pet is open, Tokenmon runs agy's built-in `agy --output-format json --print /usage` every five minutes and at reported reset times. The query uses the signed-in CLI account with zero model turns. The panel shows when the last successful report arrived, retries unavailable reports after one minute and displays a dash for unscheduled resets.
+While its pet is open, Tokenmon runs agy's built-in `agy --output-format json --print /usage` every five minutes and at reported reset times. The query uses the signed-in CLI account with zero model turns. Quota and reset rows show the values reported for each model group. Hover over a quota row for the last update time. A failed refresh shows the cached report time and retries after one minute.
 
 The agy model label comes from each step. An exact API price takes precedence over the base model price for an effort variant such as `-high`. A request without a matching public price contributes tokens immediately and shows a pending cost. When a price becomes available, its cost is added once to the original day. Already priced requests retain their recorded cost.
 

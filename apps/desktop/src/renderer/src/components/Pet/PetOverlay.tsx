@@ -4,12 +4,13 @@ import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointer
 import { PetSprite } from './PetSprite';
 import { inRect, inUnion, spriteHit } from './hit-test';
 import { petPanelSpace } from '@shared/constants';
-import { AgyQuota } from './AgyQuota';
+import { QuotaDetails } from './QuotaDetails';
+import { agyQuotaGroups, codexQuotaGroups } from './quota-display';
 import { MoodIcon } from './MoodIcon';
-import { COST_WARNING_LABELS, modelLabel, quotaWindowLabel, quotaWindows } from '@shared/pet-usage';
+import { COST_WARNING_LABELS, modelLabel } from '@shared/pet-usage';
 import { makeConfig, BUNDLED_SPRITES, DEFAULT_CHARACTER, SOURCE_LABEL } from './pets';
 import type { PetState } from '@shared/types/pet';
-import type { PetUsageSnapshot, PetSourceId, CharacterMapping, PetQuota } from '@shared/pet-usage';
+import type { PetUsageSnapshot, PetSourceId, CharacterMapping } from '@shared/pet-usage';
 import { useIpcEvent } from '../../hooks/use-ipc-event';
 import './Pet.css';
 
@@ -42,48 +43,6 @@ function fmtTokens(n: number): string {
   if (n >= 1e3) return (n / 1e3).toFixed(1) + 'k';
   return String(n);
 }
-function fmtPct(p: number): string {
-  return (p < 10 ? p.toFixed(1) : String(Math.round(p))) + '%';
-}
-function fmtResetRelative(sec: number | null | undefined): string {
-  if (!sec) return '';
-  const ms = sec * 1000 - Date.now();
-  if (ms <= 0) return 'resets soon';
-  const h = Math.floor(ms / 3_600_000);
-  const m = Math.floor((ms % 3_600_000) / 60_000);
-  return h > 0 ? `resets in ${h}h${m}m` : `resets in ${m}m`;
-}
-/** reset 是 epoch 秒；按用户本机时区显示紧凑的绝对日期时间。 */
-function fmtResetDateTime(sec: number): string {
-  return new Intl.DateTimeFormat('en-US', {
-    month: 'short',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23'
-  }).format(new Date(sec * 1000));
-}
-function quotaResetWindows(quota: PetQuota) {
-  return quotaWindows(quota).filter(
-    (window): window is typeof window & { resetsAt: number } =>
-      typeof window.resetsAt === 'number' && Number.isFinite(window.resetsAt) && window.resetsAt > 0
-  );
-}
-function fmtQuota(quota: PetQuota): string {
-  const windows = quotaWindows(quota);
-  const fiveHour = windows.find((w) => w.windowMinutes === 300);
-  const weekly = windows.find((w) => w.windowMinutes === 10080);
-  if (fiveHour || weekly) {
-    return `5h ${fiveHour ? fmtPct(fiveHour.usedPercent) : '—'} · wk ${weekly ? fmtPct(weekly.usedPercent) : '—'}`;
-  }
-  return windows.map((w) => `${quotaWindowLabel(w.windowMinutes)} ${fmtPct(w.usedPercent)}`).join(' · ');
-}
-function fmtQuotaReset(quota: PetQuota): string {
-  return quotaResetWindows(quota)
-    .map((w) => `${quotaWindowLabel(w.windowMinutes)} ${fmtResetRelative(w.resetsAt)}`)
-    .join(' · ');
-}
-
 export function PetOverlay({ scale = 0.55, source = 'claude' }: { scale?: number; source?: PetSourceId }): JSX.Element {
   const [state, setState] = useState<PetState>('idle');
   const [usage, setUsage] = useState<PetUsageSnapshot | null>(null);
@@ -113,7 +72,6 @@ export function PetOverlay({ scale = 0.55, source = 'claude' }: { scale?: number
   const config = useMemo(() => makeConfig(id, spriteUrl, mapping), [id, spriteUrl, mapping]);
   const label = SOURCE_LABEL[source];
   const currentModel = modelLabel(usage?.lastModel ?? null);
-  const resetWindows = usage?.quota ? quotaResetWindows(usage.quota) : [];
 
   useEffect(() => {
     void window.tokenmon.invoke('pet:watch', { source });
@@ -239,6 +197,13 @@ export function PetOverlay({ scale = 0.55, source = 'claude' }: { scale?: number
   const panelDir = room.below >= panelH + 8 || room.below >= room.above ? 'down' : 'up';
   const open = hover && !dragging;
   const todayPending = usage?.costWarnings?.includes('pending-price');
+  const hasToday = !!usage && Object.values(usage.today).some(n => n > 0);
+  const allTimeTokens = usage ? Object.values(usage.allTime).reduce((sum, n) => sum + n, 0) : 0;
+  const groups = source === 'agy' ? agyQuotaGroups(usage?.agyQuota) : codexQuotaGroups(usage?.quota ?? null);
+  const showAllTime = source === 'agy' && allTimeTokens > 0;
+  const cacheParts: string[] = [];
+  if (usage?.today.cacheWrite) cacheParts.push('w ' + fmtTokens(usage.today.cacheWrite));
+  if (usage?.today.cacheRead) cacheParts.push('r ' + fmtTokens(usage.today.cacheRead));
 
   return (
     <div
@@ -259,64 +224,43 @@ export function PetOverlay({ scale = 0.55, source = 'claude' }: { scale?: number
         {usage && (
           <div className="petoverlay__hud" ref={hudRef}>
             <MoodIcon mood={usage.mood} />
-            {usage.showCost && (
+            {hasToday && usage.showCost && (
               <span title="API token estimate including cache reads and writes; not a subscription bill. Hover for details.">
                 🍽 {fmtEstimate(usage.todayCostUSD, todayPending)}
               </span>
             )}
           </div>
         )}
-        {usage && (
+        {usage && (hasToday || showAllTime || groups.length > 0) && (
           <div className={`petoverlay__more petoverlay__more--${panelDir}${open ? ' is-open' : ''}`} ref={moreRef}>
-            <div className="petoverlay__moreHead">Today</div>
-            <div className="petoverlay__moreRow">
-              <span>↓ Output</span>
-              <span>{fmtTokens(usage.today.output)}</span>
-            </div>
-            <div className="petoverlay__moreRow">
-              <span>↑ Input</span>
-              <span>{fmtTokens(usage.today.input)}</span>
-            </div>
-            <div className="petoverlay__moreRow">
-              <span>⟳ Cache</span>
-              {/* 只在记录到缓存写入时显示写入 token 数 */}
-              <span>
-                {usage.today.cacheWrite > 0 ? `w ${fmtTokens(usage.today.cacheWrite)} · ` : ''}r{' '}
-                {fmtTokens(usage.today.cacheRead)}
-              </span>
-            </div>
-            {usage.showCost && (
-              <div className="petoverlay__moreRow">
-                <span>≈ Cost</span>
-                <span>{todayPending ? fmtEstimate(usage.todayCostUSD, true) : fmtCost(usage.todayCostUSD)}</span>
-              </div>
+            {hasToday && (
+              <>
+                <div className="petoverlay__moreHead">Today</div>
+                <div className="petoverlay__moreRow">
+                  <span>↓ Output</span><span>{fmtTokens(usage.today.output)}</span>
+                </div>
+                <div className="petoverlay__moreRow">
+                  <span>↑ Input</span><span>{fmtTokens(usage.today.input)}</span>
+                </div>
+                {cacheParts.length > 0 && (
+                  <div className="petoverlay__moreRow"><span>⟳ Cache</span><span>{cacheParts.join(' · ')}</span></div>
+                )}
+                {usage.showCost && (
+                  <div className="petoverlay__moreRow">
+                    <span>≈ Cost</span>
+                    <span>{todayPending ? fmtEstimate(usage.todayCostUSD, true) : fmtCost(usage.todayCostUSD)}</span>
+                  </div>
+                )}
+              </>
             )}
-            {source === 'agy' && (
+            {showAllTime && (
               <div className="petoverlay__moreRow" title={`Since ${usage.petStartDate} · Input ${usage.allTime.input} · Output ${usage.allTime.output} · Cache read ${usage.allTime.cacheRead} · Cache write ${usage.allTime.cacheWrite}`}>
                 <span>All time</span>
-                <span>{fmtTokens(Object.values(usage.allTime).reduce((sum, n) => sum + n, 0))} tok · {fmtEstimate(usage.allTimeCostUSD, usage.allTimePricePending)}</span>
+                <span>{fmtTokens(allTimeTokens)} tok · {fmtEstimate(usage.allTimeCostUSD, usage.allTimePricePending)}</span>
               </div>
             )}
-            {source === 'agy' && <AgyQuota view={usage.agyQuota} />}
-            {usage.quota && (
-              <div className="petoverlay__moreRow">
-                <span>⏳ Quota</span>
-                <span className="petoverlay__quota">{fmtQuota(usage.quota)}</span>
-              </div>
-            )}
-            {usage.quota && resetWindows.length > 0 && (
-              <div className="petoverlay__moreRow petoverlay__moreRow--reset" title={fmtQuotaReset(usage.quota)}>
-                <span>↻ Reset</span>
-                <span className="petoverlay__quota petoverlay__resetValues">
-                  {resetWindows.map((window) => (
-                    <span key={window.windowMinutes}>
-                      {quotaWindowLabel(window.windowMinutes)} {fmtResetDateTime(window.resetsAt)}
-                    </span>
-                  ))}
-                </span>
-              </div>
-            )}
-            {usage.showCost && (
+            <QuotaDetails groups={groups} agy={usage.agyQuota} />
+            {hasToday && usage.showCost && (
               <div className="petoverlay__moreNote" title={(usage.costWarnings ?? []).map(w => COST_WARNING_LABELS[w]).join(' ')}>
                 API token estimate · includes cache
                 {(usage.costWarnings?.length ?? 0) > 0 && <span> · ⚠ assumptions</span>}

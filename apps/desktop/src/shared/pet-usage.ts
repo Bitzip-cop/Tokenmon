@@ -281,11 +281,15 @@ const OPENAI_BUILTINS: Record<string, string> = {
 // 通常当天更新 → 无需改代码即可按新价计费;真没命中也只是落到该源主力档兜底,不会算崩。
 let PRICING_OVERRIDES: Record<string, Pricing> = Object.create(null);
 const missingModels = new Set<string>();
-/** An agy effort suffix selects reasoning effort. Prefer a published variant rate if present. */
+/** Prefer published agy variants before falling back to the canonical model's context bands. */
 function agyPricing(model: string): Pricing | undefined {
   const exact = normalizeModelId(model);
-  const base = normalizeModelId(exact.replace(/-(?:minimal|low|medium|high|xhigh|max|thinking)$/, ''));
-  return PRICING_OVERRIDES[model] ?? PRICING_OVERRIDES[exact] ?? PRICING_OVERRIDES[base];
+  const withoutEffort = exact.replace(/-(?:minimal|low|medium|high|xhigh|max|thinking)$/, '');
+  const normalizedWithoutEffort = normalizeModelId(withoutEffort);
+  const withoutTiered = normalizedWithoutEffort.replace(/-tiered$/, '');
+  return PRICING_OVERRIDES[model] ?? PRICING_OVERRIDES[exact]
+    ?? PRICING_OVERRIDES[withoutEffort] ?? PRICING_OVERRIDES[normalizedWithoutEffort]
+    ?? PRICING_OVERRIDES[withoutTiered] ?? PRICING_OVERRIDES[normalizeModelId(withoutTiered)];
 }
 
 export const UNPRICED: Pricing = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };

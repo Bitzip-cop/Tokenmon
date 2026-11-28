@@ -7,7 +7,7 @@ import { matchedUsageModel, recoverAgyModels } from '../../src/main/pet/agy-mode
 import { PricingUpdater, toOverrides } from '../../src/main/pet/pricing-updater';
 import { PET_SOURCES } from '../../src/main/pet/sources';
 import { UsageLedger } from '../../src/main/pet/usage-ledger';
-import { estimateUsageCost, petSourceId, setPricingOverrides } from '../../src/shared/pet-usage';
+import { estimateUsageCost, hasMissingModelPrices, petSourceId, pricingForModel, setPricingOverrides } from '../../src/shared/pet-usage';
 
 const roots: string[] = [];
 const now = new Date(2025, 4, 12, 12).getTime();
@@ -209,6 +209,60 @@ describe('agy local ledger', () => {
     expect(price(20, 'priority').cost).toBeCloseTo(3 * cost, 12);
     expect(price(20).cost).toBeCloseTo(cost, 12);
     expect(price(21).cost).toBeCloseTo((21 * 4 + 8 * 20 + 80 * 0.2) / 1e6, 12);
-    expect(estimateUsageCost('agy', 'unlisted', totals)).toEqual({ cost: 0, warnings: ['pending-price'] });
+  });
+
+  it('prefers published effort and tiered rates before using the canonical context bands', () => {
+    const base = 'gemini-4-hydrogen';
+    const tiered = base + '-tiered';
+    const exact = tiered + '-high';
+    const datedTiered = tiered + '-20261128';
+    const overrides = toOverrides({
+      [base]: { ...entry, input_cost_per_token_above_100_tokens: 4e-6 },
+      [tiered]: { ...entry, input_cost_per_token: 6e-6 },
+      [exact]: { ...entry, input_cost_per_token: 8e-6 },
+      [datedTiered]: { ...entry, input_cost_per_token: 9e-6 }
+    });
+    setPricingOverrides(overrides);
+    expect(pricingForModel('agy', exact)).toBe(overrides[exact]);
+    expect(pricingForModel('agy', exact + '-2026-11-28[1m]')).toBe(overrides[exact]);
+    expect(pricingForModel('agy', datedTiered + '-low')).toBe(overrides[datedTiered]);
+    expect(pricingForModel('agy', tiered + '-low')).toBe(overrides[tiered]);
+    expect(pricingForModel('agy', tiered)).toBe(overrides[tiered]);
+
+    setPricingOverrides({ [base]: overrides[base] });
+    expect(estimateUsageCost('agy', exact, totals).cost).toBeCloseTo(cost, 12);
+    for (const id of [tiered, exact, exact + '-2026-11-28[1m]', base + '-20261128-tiered-high']) {
+      expect(pricingForModel('agy', id)).toBe(overrides[base]);
+      expect(estimateUsageCost('agy', id, { ...totals, input: 21 }).cost)
+        .toBeCloseTo((21 * 4 + 8 * 10 + 80 * 0.1) / 1e6, 12);
+    }
+  });
+
+  it('settles a pending tiered request once on its original day when the canonical rate arrives', () => {
+    const id = 'gemini-4-hydrogen-tiered-high';
+    const { root, file, store } = fixture();
+    const saved = () => JSON.parse(store.get(PET_SOURCES.agy.ledgerKey)!);
+    let clock = now;
+    const open = () => new UsageLedger(store, () => clock, root, PET_SOURCES.agy);
+    writeFileSync(file, line(0, { model: id }));
+    setPricingOverrides(toOverrides(prices));
+    const ledger = open();
+    expect(estimateUsageCost('agy', id, totals)).toEqual({ cost: 0, warnings: ['pending-price'] });
+    expect(hasMissingModelPrices()).toBe(true);
+    expect(saved().pendingAgyCosts[':' + id]).toHaveLength(1);
+    expect(ledger.snapshot()).toMatchObject({ allTime: totals, allTimeCostUSD: 0, allTimePricePending: true });
+
+    clock += day;
+    setPricingOverrides(toOverrides({ 'gemini-4-hydrogen': entry }));
+    expect(hasMissingModelPrices()).toBe(false);
+    expect(ledger.ingest()).toBe(0);
+    const settled = ledger.snapshot();
+    expect(settled).toMatchObject({ allTime: totals, todayCostUSD: 0, allTimePricePending: false });
+    expect(settled.allTimeCostUSD).toBeCloseTo(cost, 12);
+    expect(saved().byDayCost).toEqual({ '2025-05-12': expect.closeTo(cost, 12) });
+    expect(saved().pendingAgyCosts).toEqual({});
+    const reopened = open();
+    expect(reopened.ingest()).toBe(0);
+    expect(reopened.snapshot()).toEqual(settled);
   });
 });
